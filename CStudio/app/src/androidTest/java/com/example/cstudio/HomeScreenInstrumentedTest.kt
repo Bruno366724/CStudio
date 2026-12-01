@@ -40,7 +40,7 @@ class HomeScreenInstrumentedTest {
         try {
             composeRule.onNodeWithText("Nuevo proyecto").performClick()
             composeRule.waitUntil(timeoutMillis = 10_000) {
-                composeRule.onAllNodesWithText("Intercambiar ancho y alto")
+                composeRule.onAllNodesWithText("HD 1920 × 1080")
                     .fetchSemanticsNodes().isNotEmpty()
             }
 
@@ -48,6 +48,10 @@ class HomeScreenInstrumentedTest {
             assertTrue(composeRule.onAllNodesWithText("1920").fetchSemanticsNodes().isNotEmpty())
             assertTrue(composeRule.onAllNodesWithText("1080").fetchSemanticsNodes().isNotEmpty())
             composeRule.onNodeWithText("Crear").performClick()
+            composeRule.waitUntil(timeoutMillis = 10_000) {
+                composeRule.onAllNodesWithText("⋮").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("⋮").performClick()
             composeRule.waitUntil(timeoutMillis = 10_000) {
                 composeRule.onAllNodesWithText("Inicio").fetchSemanticsNodes().isNotEmpty()
             }

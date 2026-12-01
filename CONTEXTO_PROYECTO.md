@@ -100,18 +100,21 @@ El contenido dibujado vive en un `Bitmap` ARGB_8888 mutable administrado por `Dr
 
 ## Selector de color y cuentagotas
 
-Implementados y probados el 26/11/2026 en Kotlin/Compose, sin dependencias externas:
+Implementados en Kotlin/Compose, sin dependencias externas:
 
 - `color/ColorUtils.kt` ofrece parseo y formato HEX (incluyendo alfa) y conversiones RGB, HSL y HSV/HSB.
-- El selector ofrece modos rueda HSV, cuadro HSV y valores; entrada HEX/RGB/HSB, alfa, vista previa, copia y colores recientes. La rueda y los controles exponen semántica accesible y admiten interacción táctil y teclado.
-- `ui/ColorValueInputs.kt` conserva los prefijos HEX válidos mientras se escribe; el color se actualiza al completar la entrada sin reemplazar el texto parcial.
+- La interfaz principal usa `ui/EditorToolbar.kt` y `ui/ColorPanel.kt`: anillo exterior de tono ensanchado y triángulo HSV isósceles acutángulo, ajustado al interior del anillo, con vértices blanco, tono puro y negro; también ofrece brillo y entrada HEX. El tono elegido se conserva cuando el color queda negro o gris.
+- `ui/ColorValueInputs.kt` comparte el campo `ColorHexInput` con el selector. No reemplaza el borrador HEX mientras el campo tiene el foco, aplica valores válidos de inmediato y señala los inválidos. Sin alfa admite `#RGB` y `#RRGGBB`; con alfa también acepta formatos HEX con alfa.
+- `ui/ColorPickerDialog.kt` conserva una variante completa con modos rueda, cuadro y valores RGB/HSB, alfa, vista previa, copia e historial; la pantalla principal usa actualmente los paneles de `EditorToolbar`.
 - `color/RecentColorsRepository.kt` persiste el último color y un historial reciente deduplicado y limitado con `SharedPreferences`; maneja datos JSON corruptos.
+- `color/SavedPalettesRepository.kt` persiste paletas con colores, evita nombres duplicados y colores repetidos, y tolera datos JSON corruptos.
+- La barra y los paneles del editor usan como base `#616161`, botones `#3A3A3A`, borde negro y acento `#FFBC1F`, priorizando los colores presentes en los iconos.
 - El alfa ARGB seleccionado se combina con la opacidad del pincel tanto en la vista previa como en el trazo confirmado.
 - El cuentagotas toma muestras del bitmap del lienzo respetando el viewport, zoom y desplazamiento; los píxeles transparentes se componen sobre blanco. Se puede cancelar con el botón o Atrás. Si se toca fuera del lienzo, avisa y mantiene el modo activo.
 - El aviso y botón de cancelar del cuentagotas se dibujan como superposición; no reducen el área del `AndroidView` ni deben mover el lienzo.
 - El `AndroidView` del lienzo está recortado a sus límites para que un lienzo ampliado no cubra el HUD.
 
-Alcance pendiente de estas funciones: no se pueden guardar paletas personalizadas ni tomar muestras desde imágenes o desde otras apps. El selector HSV y el cuentagotas del lienzo sí están implementados; la interacción con S Pen/tableta todavía no se ha validado manualmente.
+Alcance pendiente: no se pueden tomar muestras desde imágenes o desde otras apps. Las paletas personalizadas ya se pueden guardar; el selector HSV y el cuentagotas del lienzo están implementados. La interacción con S Pen/tableta todavía no se ha validado manualmente.
 
 ## Pinceles
 
@@ -135,6 +138,12 @@ Alcance pendiente de estas funciones: no se pueden guardar paletas personalizada
 - `History.commit()` copia los límites del trazo. `DrawingView` reutiliza un `Rect`, por lo que guardar la referencia original hacía que trazos anteriores usaran los límites del último trazo al deshacer/rehacer.
 
 Una revisión futura debería volver a verificar los cálculos de `historyBytes` en `undo()` y el tratamiento de OOM, aunque las pruebas existentes pasan.
+
+## Licuar
+
+La herramienta opera sobre la capa activa y ofrece Empujar, Girar horario, Girar antihorario, Expandir, Contraer y Restaurar. El panel permite elegir el modo y ajustar tamaño e intensidad; cada gesto se registra como una sola operación de deshacer/rehacer. `LiquifyEngine` transforma los píxeles con muestreo bilineal y conserva el alfa al interpolar.
+
+Restaurar usa una copia de la capa activa tomada al activar Licuar. Cambiar de modo conserva esa referencia; desactivar y volver a activar la herramienta crea otra, y cambiar de capa actualiza la referencia. La copia completa puede consumir memoria significativa en lienzos grandes; si no se puede crear por falta de memoria, la herramienta informa el error y no se activa.
 
 ## Persistencia
 
@@ -189,7 +198,7 @@ Antes de implementar una función que afecte la arquitectura (capas, zoom, anima
 ### Bloque 2: muy valiosas (estilo Ibis Paint)
 - [x] Selector HSV con rueda y cuadro, entradas HEX/RGB/HSB, alfa y colores recientes persistentes
 - [x] Cuentagotas del lienzo
-- [ ] Paletas personalizadas guardadas
+- [x] Paletas personalizadas guardadas
 - [ ] Cuentagotas desde imágenes
 - [ ] Estabilizador de trazo (suaviza el pulso)
 - [ ] Balde de relleno (con tolerancia; cuidar el rendimiento)
@@ -214,7 +223,8 @@ Antes de implementar una función que afecte la arquitectura (capas, zoom, anima
 - [ ] Pantalla de bienvenida con una dedicatoria o fecha especial
 - [ ] Ícono y nombre propios de la app
 - [ ] Mensaje escondido que aparezca al cumplir un hito (por ejemplo, al exportar el primer dibujo)
-- [ ] Lienzos de tamaños predefinidos (cuadrado, vertical, 16:9) y papel de colores o cuadriculado
+- [x] Lienzos de tamaños predefinidos y personalizados hasta 4096 × 4096
+- [ ] Papel de colores o cuadriculado
 
 ## Decisiones de diseño
 - `LayerStack` mantiene bitmaps ARGB_8888 en orden de abajo hacia arriba; se dibuja únicamente en la capa activa. Cada trazo en curso se guarda como puntos (x, y, ancho) y se previsualiza en su posición de la pila; al soltar se confirma una sola vez. La opacidad de capa se aplica al componer y el borrador (`PorterDuff.Mode.DST_OUT`) solo modifica la capa activa.
@@ -267,19 +277,24 @@ Los archivos de la app están en `CStudio/app/src/main/java/com/example/cstudio/
 - `brush/BrushSettings.kt`: agrupa color, tamaño, opacidad y pincel seleccionado.
 - `drawing/DrawingView.kt`: vista Android del lienzo, entrada táctil y coordinación de componentes.
 - `drawing/LayerStack.kt`: capas, orden, selección y límites de memoria.
+- `drawing/Liquify.kt`: modos y muestreo de píxeles para la herramienta Licuar.
 - `drawing/Viewport.kt`: matriz, zoom, desplazamiento, ajuste, conversión de coordenadas y anclaje al redimensionar.
 - `drawing/StrokeRenderer.kt`: presión, borrador, opacidad y curvas Bézier.
 - `drawing/History.kt`: historial de deshacer/rehacer, limitado por pasos y memoria.
 - `color/ColorUtils.kt`: parseo y conversiones de colores RGB, HSL, HSV y alfa.
 - `color/RecentColorsRepository.kt`: último color e historial reciente persistidos.
+- `color/SavedPalettesRepository.kt`: persistencia de paletas de color personalizadas.
 - `storage/ProjectMetadata.kt`: modelo y serialización JSON versionada.
 - `storage/ProjectStorage.kt`: creación, guardado atómico, carga, listado, miniaturas y borrado de proyectos.
 - `storage/AutoSaveDebouncer.kt`: espera dos segundos desde el último cambio antes de guardar.
 - `storage/ImageExporter.kt`: exporta PNG, JPG, WEBP y PDF mediante MediaStore; PDF usa `PdfDocument`.
-- `ui/ToolBar.kt`: organiza las filas de controles.
+- `ui/EditorToolbar.kt`: barra principal actualmente usada por `MainActivity` y paneles superpuestos del editor.
+- `ui/EditorColors.kt`: colores compartidos de la interfaz del editor.
+- `ui/ColorPanel.kt`: selector de color y panel de paletas guardadas.
+- `ui/ToolBar.kt`: controles anteriores que se conservan en el proyecto.
 - `ui/ColorPalette.kt`: paleta rápida de colores.
-- `ui/ColorPickerDialog.kt`: diálogo principal del selector de color.
-- `ui/ColorValueInputs.kt`: campos HEX, RGB y HSB.
+- `ui/ColorPickerDialog.kt`: selector completo alternativo con rueda, cuadro y valores.
+- `ui/ColorValueInputs.kt`: campos HEX, RGB y HSB; comparte el campo HEX con el selector del editor.
 - `ui/ColorWheel.kt` y `ui/ColorSquare.kt`: selección interactiva HSV.
 - `ui/ColorSliders.kt` y `ui/RecentColorsRow.kt`: controles de tono/brillo/alfa e historial reciente.
 - `ui/BrushOptions.kt`: controles de tamaño y opacidad.
@@ -316,6 +331,9 @@ La suite está en:
 - `app/src/androidTest/java/com/example/cstudio/HomeScreenInstrumentedTest.kt`
 - `app/src/androidTest/java/com/example/cstudio/LayersInstrumentedTest.kt`
 - `app/src/androidTest/java/com/example/cstudio/LayersPanelAccessibilityTest.kt`
+- `app/src/androidTest/java/com/example/cstudio/EditorToolbarTest.kt`
+- `app/src/androidTest/java/com/example/cstudio/SavedPalettesRepositoryTest.kt`
+- `app/src/androidTest/java/com/example/cstudio/LiquifyInstrumentedTest.kt`
 
 `ExampleInstrumentedTest.kt` cubre:
 
@@ -341,6 +359,9 @@ La suite está en:
 - Inicio en la galería y acción de nuevo proyecto.
 - Valor HD como preset predeterminado.
 
+`EditorToolbarTest.kt` cubre la apertura independiente del selector y las paletas, y que una selección desde la rueda o el campo HEX actualice el color del pincel. `SavedPalettesRepositoryTest.kt` cubre la persistencia de paletas.
+`LiquifyInstrumentedTest.kt` cubre los seis modos, la operación sobre la capa activa y el ciclo deshacer/rehacer.
+
 Resultado validado en la revisión del 26/11/2026:
 
 - AndroidX Test de instrumentación: `espresso-core 3.7.0` y `androidx.test.ext:junit 1.3.0`, actualizados con aprobación del usuario. Espresso 3.7.0 evita el fallo de reflexión `InputManager.getInstance()` en API 37.
@@ -348,7 +369,7 @@ Resultado validado en la revisión del 26/11/2026:
 - Suite instrumentada en el emulador API 37: **55/55 pruebas aprobadas**, incluidas 16 de `LayersInstrumentedTest`, 6 de color, 30 de `ExampleInstrumentedTest`, 2 de Home y 1 de accesibilidad.
 - La tarea Gradle `connectedDebugAndroidTest` intentó instalar el APK debug también en el Moto G85, donde hay un APK release firmado con otra firma. No se desinstaló ni se borraron datos del teléfono; la suite completa se ejecutó directamente en el emulador mediante `adb`.
 - Medición de miniatura en lienzo 4096 × 4096 con 2 capas: 9.176 ms en el emulador API 37 (referencia, no medición en Moto G85).
-- Las 35 pruebas instrumentadas anteriores habían pasado en el Moto G85. No reemplazar su APK release firmado ni borrar sus proyectos para ejecutar instrumentación.
+- En esa fecha se preservó el APK release firmado del Moto G85 porque la instalación instrumentada requería otra firma.
 - Sonda de memoria en emulador API 37, cuatro capas 4096 × 4096: guardado simulado (snapshot + escritura) pico de 518,19 MiB nativos / 3,37 MiB Java; exportación compuesta 325,97 MiB nativos / 2,26 MiB Java. No incluye el historial real ni todo el ciclo de `onPause`; no es medición de dispositivo físico.
 - Se propuso guardar snapshots de una capa por vez para reducir el pico; el usuario no autorizó esa optimización y no se implementó. Repetir la medición en la tableta Samsung antes de decidir cambios de memoria.
 - APK release generado sin firmar: `CStudio/app/build/outputs/apk/release/app-release-unsigned.apk`.
@@ -356,6 +377,19 @@ Resultado validado en la revisión del 26/11/2026:
 - Los seis commits de esta revisión están locales en `main`, no subidos a GitHub; último commit: `902046d`.
 
 El teléfono probado no tiene lápiz. La presión real y el rechazo de palma todavía no pueden considerarse validados en la Samsung con S Pen.
+
+**Actualización validada el 30/11/2026:**
+
+- Se alineó y refinó la rueda con `rueda_ejemplo.png`: anillo exterior más ancho para el tono y triángulo isósceles acutángulo, dimensionado para ajustarse al interior y seleccionar saturación/brillo, incluido el vértice negro. El panel incluye el control de brillo y una entrada HEX editable que no se resincroniza mientras tiene el foco.
+- Se separaron los botones del selector y las paletas guardadas. El editor usa una paleta visual alineada con los iconos: fondo `#616161`, botones `#3A3A3A`, borde negro y acento `#FFBC1F`.
+- `.\gradlew connectedDebugAndroidTest`: **61/61 pruebas instrumentadas aprobadas** en el Moto G85 con Android 16, incluyendo selección de negro, conservación del texto HEX enfocado y entrada desde la barra real del editor.
+- El usuario autorizó reemplazar/desinstalar la instalación existente de CStudio para estas pruebas. Antes de la entrega, comprobar qué firma y versión están instaladas en el teléfono.
+
+**Actualización validada el 30/11/2026:**
+
+- Se implementó Licuar con Empujar, ambos giros, Expandir, Contraer y Restaurar sobre la capa activa; cada gesto tiene una entrada de historial.
+- `.\gradlew.bat :app:connectedDebugAndroidTest`: **66/66 pruebas instrumentadas aprobadas** en el Moto G85 con Android 16.
+- La versión debug quedó instalada y abierta en el dispositivo.
 
 ## Estado actual (actualizar a mano)
 
@@ -365,7 +399,9 @@ Hecho e implementado:
 - [x] Pincel con color, tamaño y opacidad
 - [x] Borrador
 - [x] Barra de herramientas (colores, tamaño, opacidad, pincel/borrador, limpiar)
-- [x] Selector HSV con rueda/cuadro, campos HEX/RGB/HSB, alfa e historial reciente
+- [x] Selector HSV del editor con rueda, brillo y entrada HEX; controles completos HSV/RGB/HSB y alfa en el selector alternativo
+- [x] Paletas personalizadas guardadas y panel de acceso separado
+- [x] Interfaz del editor alineada con los colores de los iconos
 - [x] Cuentagotas del lienzo con zoom/pan, cancelación y aviso al tocar fuera
 - [x] El selector y el cuentagotas mantienen el lienzo en su posición al abrirse/activarse
 - [x] Deshacer/rehacer
@@ -391,9 +427,13 @@ Hecho e implementado:
 - [x] Recuperación de todas las capas compatibles desde PNG si se dañan los metadatos, preservando las omitidas
 - [x] Panel de capas con semántica accesible y acciones de visibilidad etiquetadas
 - [x] Aviso de máximo de 20 capas distinto del aviso de falta de memoria; aviso de capa oculta limitado a uno cada dos segundos
-- [x] Entrada HEX parcial estable al teclear
-- [x] Pruebas instrumentadas API 37 actualizadas y suite completa aprobada
-- [x] APK release firmado e instalado en el teléfono
+- [x] Entrada HEX parcial estable al teclear; no se sobrescribe mientras el campo está enfocado
+- [x] Rueda con anillo de tono y triángulo HSV; selección directa de negro
+- [x] Pruebas instrumentadas del selector desde la barra real y entrada HEX
+- [x] Suite instrumentada completa aprobada en Moto G85 (61/61, Android 16, 30/11/2026)
+- [x] APK release firmado generado e instalado antes de autorizar su reemplazo para instrumentación
+- [x] Licuar con seis modos sobre la capa activa, historial y controles de tamaño/intensidad
+- [x] Suite instrumentada de Licuar y selector aprobada en Moto G85 (66/66, Android 16, 30/11/2026)
 
 Pendiente de validar:
 - [ ] Presión real del S Pen y latencia en la tableta (el celular no tiene lápiz)
@@ -401,18 +441,19 @@ Pendiente de validar:
 
 Las demás funciones están en la lista de arriba.
 
-**Estado de la última revisión (26/11/2026):**
-La suite de 55 pruebas instrumentadas pasó en el emulador API 37 tras actualizar AndroidX Test. La ejecución Gradle multidispositivo no puede instalar el APK debug encima del APK release firmado del Moto G85 por diferencia de firmas; mantener intactos la instalación y los proyectos del teléfono. La medición de memoria supera 400 MiB al guardar, pero el usuario rechazó implementar el guardado secuencial. Falta repetir la medición y validar S Pen en la Samsung.
+**Estado de la última revisión (30/11/2026):**
+La suite de 66 pruebas instrumentadas pasó en el Moto G85 con Android 16. La validación anterior de 55 pruebas en el emulador API 37 y las mediciones de memoria descritas arriba son antecedentes. La medición de memoria supera 400 MiB al guardar, pero el usuario rechazó implementar el guardado secuencial. Falta repetirla y validar S Pen en la Samsung.
 
 ## Limitaciones conocidas y trabajo que puede parecer hecho pero no está terminado
 
 - El sistema multicapa pasó 16 pruebas en el emulador API 37; falta validación manual en una Samsung con S Pen y pruebas de estrés en el dispositivo objetivo para 20 capas y lienzos grandes.
-- El selector HSV y el cuentagotas del lienzo sí existen. Siguen pendientes las paletas personalizadas guardadas y el muestreo desde imágenes o desde otras apps.
-- No hay estabilizador, relleno, formas ni transformaciones.
+- El selector HSV, el campo HEX, las paletas guardadas y el cuentagotas del lienzo están implementados. Sigue pendiente el muestreo desde imágenes o desde otras apps.
+- No hay estabilizador, relleno ni herramientas de formas. Licuar sí permite deformaciones locales de la capa activa; no existe una herramienta de transformación geométrica general.
+- Licuar conserva en memoria una copia de la capa activa como referencia de Restaurar; su consumo puede ser alto en lienzos grandes.
 - No hay acción configurable para el botón del S Pen ni editor de curva de presión; el rechazo de palma aún no se ha validado en la tableta Samsung.
 - No hay línea de tiempo ni animación.
 - No hay copia de seguridad/exportación masiva de proyectos.
-- La suite completa de instrumentación en API 37 pasa con Espresso 3.7.0 / AndroidX JUnit 1.3.0. El Moto G85 conserva el APK release firmado; no instalar el debug ni desinstalar la app para ejecutar pruebas.
+- La suite de 66 pruebas instrumentadas pasó en el Moto G85 el 30/11/2026. El usuario autorizó reemplazar la instalación previa de CStudio para ejecutar esas pruebas; verificar el APK instalado antes de preparar la entrega.
 - El pico medido al guardar cuatro capas 4096 × 4096 fue de 518,19 MiB nativos en un emulador, usando una sonda de snapshot + escritura; la exportación llegó a 325,97 MiB. La sonda no reproduce todo el ciclo real ni el historial, y falta repetirla en la tableta Samsung.
 - La mitigación de snapshots/escritura secuenciales fue propuesta y el usuario no la autorizó; no implementarla sin una nueva aprobación.
 - Falta prueba real de 4096 × 4096 y canvas.maximumBitmapWidth en Samsung.

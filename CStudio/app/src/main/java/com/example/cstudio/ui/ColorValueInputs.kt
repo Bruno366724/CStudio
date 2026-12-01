@@ -1,11 +1,17 @@
 package com.example.cstudio.ui
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -14,10 +20,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -33,46 +44,16 @@ fun ColorValueInputs(
     onSelectionFinished: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val focusManager = LocalFocusManager.current
-    var hexInput by remember(allowAlpha) {
-        mutableStateOf(ColorUtils.toHex(argb, includeAlpha = (argb ushr 24) != 0xFF))
-    }
-    LaunchedEffect(argb, allowAlpha) {
-        if (ColorUtils.parseHex(hexInput) != argb) {
-            hexInput = ColorUtils.toHex(argb, includeAlpha = (argb ushr 24) != 0xFF)
-        }
-    }
-    val parsedHex = ColorUtils.parseHex(hexInput)
     val rgb = ColorUtils.argbToRgb(argb)
     val hsv = ColorUtils.argbToHsv(argb)
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(
-            value = hexInput,
-            onValueChange = { input ->
-                hexInput = input
-                ColorUtils.parseHex(input)?.let(onColorChanged)
-            },
-            modifier = Modifier.fillMaxWidth().testTag("color-hex-input"),
-            label = { Text("HEX") },
-            singleLine = true,
-            isError = parsedHex == null,
-            supportingText = {
-                if (parsedHex == null) Text("HEX no válido")
-            },
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Ascii,
-                imeAction = ImeAction.Done
-            ),
-            keyboardActions = KeyboardActions(
-                onDone = {
-                    parsedHex?.let {
-                        onColorChanged(it)
-                        onSelectionFinished(it)
-                    }
-                    focusManager.clearFocus()
-                }
-            )
+        ColorHexInput(
+            argb = argb,
+            allowAlpha = allowAlpha,
+            onColorChanged = onColorChanged,
+            onSelectionFinished = onSelectionFinished,
+            modifier = Modifier.fillMaxWidth()
         )
 
         Text("RGB")
@@ -156,6 +137,115 @@ fun ColorValueInputs(
             }
         }
     }
+}
+
+@Composable
+fun ColorHexInput(
+    argb: Int,
+    allowAlpha: Boolean,
+    onColorChanged: (Int) -> Unit,
+    onSelectionFinished: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    compactDesign: Boolean = false
+) {
+    val focusManager = LocalFocusManager.current
+    var isFocused by remember { mutableStateOf(false) }
+    var hexInput by remember(allowAlpha) {
+        mutableStateOf(
+            ColorUtils.toHex(
+                argb,
+                includeAlpha = allowAlpha && (argb ushr 24) != 0xFF
+            )
+        )
+    }
+    LaunchedEffect(argb, allowAlpha, isFocused) {
+        if (!isFocused && parseHexInput(hexInput, allowAlpha) != argb) {
+            hexInput = ColorUtils.toHex(
+                argb,
+                includeAlpha = allowAlpha && (argb ushr 24) != 0xFF
+            )
+        }
+    }
+    val parsedHex = parseHexInput(hexInput, allowAlpha)
+    val fieldModifier = modifier
+        .testTag("color-hex-input")
+        .onFocusChanged { isFocused = it.isFocused }
+    val keyboardActions = KeyboardActions(
+        onDone = {
+            parsedHex?.let {
+                onColorChanged(it)
+                onSelectionFinished(it)
+            }
+            focusManager.clearFocus()
+        }
+    )
+
+    if (compactDesign) {
+        Column {
+            BasicTextField(
+                value = hexInput,
+                onValueChange = { input ->
+                    hexInput = input
+                    parseHexInput(input, allowAlpha)?.let(onColorChanged)
+                },
+                modifier = fieldModifier
+                    .height(42.dp)
+                    .border(
+                        width = 1.dp,
+                        color = if (parsedHex == null) MaterialTheme.colorScheme.error
+                        else EditorColors.border
+                    )
+                    .padding(horizontal = 10.dp)
+                    .semantics { contentDescription = "HEX" },
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = EditorColors.content),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Ascii,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = keyboardActions,
+                decorationBox = { innerTextField ->
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        innerTextField()
+                    }
+                }
+            )
+            if (parsedHex == null) {
+                Text("HEX no válido", color = MaterialTheme.colorScheme.error)
+            }
+        }
+    } else {
+        OutlinedTextField(
+            value = hexInput,
+            onValueChange = { input ->
+                hexInput = input
+                parseHexInput(input, allowAlpha)?.let(onColorChanged)
+            },
+            modifier = fieldModifier,
+            label = { Text("HEX") },
+            singleLine = true,
+            isError = parsedHex == null,
+            supportingText = {
+                if (parsedHex == null) Text("HEX no válido")
+            },
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Ascii,
+                imeAction = ImeAction.Done
+            ),
+            keyboardActions = keyboardActions
+        )
+    }
+}
+
+private fun parseHexInput(input: String, allowAlpha: Boolean): Int? {
+    val digits = input.trim().removePrefix("#")
+    if (!allowAlpha && (digits.length == 4 || digits.length == 8)) return null
+    val parsed = ColorUtils.parseHex(input) ?: return null
+    return if (allowAlpha) parsed else parsed or 0xFF000000.toInt()
 }
 
 @Composable

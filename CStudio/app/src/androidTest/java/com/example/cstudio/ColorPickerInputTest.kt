@@ -94,8 +94,45 @@ class ColorPickerInputTest {
     }
 
     @Test
-    fun tappingHueWheelSelectsColorAndFinishesInteraction() {
-        val selectedColor = mutableStateOf(0xFFFFFFFF.toInt())
+    fun externalColorChangesDoNotReplaceFocusedHexDraft() {
+        val selectedColor = mutableStateOf(0xFF000000.toInt())
+        composeRule.setContent {
+            MaterialTheme {
+                ColorValueInputs(
+                    argb = selectedColor.value,
+                    allowAlpha = false,
+                    onColorChanged = { selectedColor.value = it },
+                    onSelectionFinished = {}
+                )
+            }
+        }
+
+        val hexField = composeRule.onNodeWithTag("color-hex-input")
+        hexField.performClick()
+        hexField.performTextClearance()
+        hexField.performTextInput("#")
+        hexField.performTextInput("F")
+        hexField.performTextInput("F")
+        hexField.performTextInput("0")
+        hexField.assertTextContains("#FF0")
+
+        composeRule.runOnIdle {
+            assertEquals(0xFFFFFF00.toInt(), selectedColor.value)
+            selectedColor.value = 0xFF0000FF.toInt()
+        }
+        hexField.assertTextContains("#FF0")
+        hexField.performTextInput("0")
+        hexField.performTextInput("0")
+        hexField.performTextInput("0")
+        composeRule.runOnIdle {
+            assertEquals(0xFFFF0000.toInt(), selectedColor.value)
+        }
+        hexField.assertTextContains("#FF0000")
+    }
+
+    @Test
+    fun tappingHueRingAndTriangleSelectsColorAndBlack() {
+        val selectedColor = mutableStateOf(0xFF000000.toInt())
         val finishedColor = mutableStateOf(0)
         composeRule.setContent {
             MaterialTheme {
@@ -117,11 +154,39 @@ class ColorPickerInputTest {
             )
         }
         val wheelPadding = with(composeRule.density) { 12.dp.toPx() }
+        val radius = minOf(wheelSize.x, wheelSize.y) / 2f - wheelPadding
+        val hueRingRadius = radius
+        val center = Offset(wheelSize.x / 2f, wheelSize.y / 2f)
+        val blueHuePoint = Offset(
+            center.x - hueRingRadius * 0.5f,
+            center.y - hueRingRadius * 0.8660254f
+        )
         wheel.performTouchInput {
-            click(Offset(wheelSize.x - wheelPadding, wheelSize.y / 2f))
+            click(blueHuePoint)
         }
         composeRule.runOnIdle {
-            assertEquals(0xFFFF0000.toInt(), selectedColor.value)
+            assertEquals(0xFF000000.toInt(), selectedColor.value)
+            assertEquals(selectedColor.value, finishedColor.value)
+        }
+
+        val triangleRadius = radius * 0.91f
+        val bluePoint = Offset(
+            center.x + triangleRadius * 0.737f,
+            center.y - triangleRadius * 0.665f
+        )
+        wheel.performTouchInput { click(bluePoint) }
+        composeRule.runOnIdle {
+            assertEquals(0xFF0000FF.toInt(), selectedColor.value)
+            assertEquals(selectedColor.value, finishedColor.value)
+        }
+
+        val blackPoint = Offset(
+            center.x + triangleRadius * 0.131f,
+            center.y + triangleRadius * 0.997f
+        )
+        wheel.performTouchInput { click(blackPoint) }
+        composeRule.runOnIdle {
+            assertEquals(0xFF000000.toInt(), selectedColor.value)
             assertEquals(selectedColor.value, finishedColor.value)
         }
     }

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg width="100%" height="100%" viewBox="0 0 55 55" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xml:space="preserve" xmlns:affinity="https://www.affinity.studio/" style="fill-rule:evenodd;clip-rule:evenodd;stroke-linejoin:round;stroke-miterlimit:2;">
+    <g transform="matrix(1,0,0,1,-4.742416,-4.545516)">
+        <g id="btn_rueda_colores">
+            <g id="rueda_color" transform="matrix(0.911518,0,0,0.912097,2.925917,2.702541)">
+                <clipPath id="_clip1">
+                    <ellipse cx="31.896" cy="32.121" rx="29.903" ry="30.1"/>
+                </clipPath>
+                <g clip-path="url(#_clip1)">
+                    <g transform="matrix(1.097071,-0,-0,1.096374,1.992828,2.020591)">
+                        <use xlink:href="#_Image2" x="0" y="0" width="55px" height="55px"/>
+                    </g>
+                </g>
+                <path d="M31.896,2.021C48.401,2.021 61.8,15.508 61.8,32.121C61.8,48.734 48.401,62.221 31.896,62.221C15.392,62.221 1.993,48.734 1.993,32.121C1.993,15.508 15.392,2.021 31.896,2.021ZM31.896,4.213C16.599,4.213 4.187,16.723 4.187,32.121C4.187,47.519 16.599,60.029 31.896,60.029C47.194,60.029 59.606,47.519 59.606,32.121C59.606,16.723 47.194,4.213 31.896,4.213Z" style="fill:url(#_Radial3);"/>
+            </g>
+        </g>
+    </g>
+    <defs>
+        <image id="_Image2" width="55px" height="55px" xlink:href="data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAUDBAQEAwUEBAQFBQUGBwwIBwcHBw8LCwkMEQ8SEhEPERETFhwXExQaFRERGCEYGh0dHx8fExciJCIeJBweHx7/2wBDAQUFBQcGBw4ICA4eFBEUHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh7/wAARCAA3ADcDAREAAhEBAxEB/8QAGgAAAwADAQAAAAAAAAAAAAAABAUGAQMHAv/EACsQAAEEAQMCBQMFAAAAAAAAAAEAAgMEEQUhMRJBBhQiYdEHQ5IjMkJRYv/EABwBAAICAwEBAAAAAAAAAAAAAAQFAwYCBwgBCf/EAC4RAAEEAQIDBwIHAAAAAAAAAAABAgMEEQUhBzFBBhITFCKR0kNRU2GBocHR8P/aAAwDAQACEQMRAD8A49IxO0U1tHIDStWSB8TwOYcqRBnC4Cm5WaDWE0NHU5SIgyhZlQ2vHwiGNHlaEOhi9kQ1o7hg2HEkRHZVlkqKc6tcCzR+yJauQuKUAsswCpEUcV5MiuzsVKg+r7makRcc4REbclipQK4bV4ONkYxhaatQOig24RLWDyGrsPZKp/pa0ZbwclpICT1D2CPhuITtlFd2s4A+lM4pWv5DKrZwu5P2oybAjA3JR0ad4vGlsWfCNG+n0HdIPSmkUCmztM0l2Eyg3gpkAbI1sRbK+mqicguOtjspkjGkdHHQpvJZ7Lnvz2Opwf4x6Gll/wDFYrq3c6nnmcG6LwqbhDejlQP7WeW3RT1l16uwxMqF6j9GzWpxavDc65JMgwvj2bjuDlYVOK9hkyxpC3CdVz/CodIcKqtRayv1Bqq9V2wqYRNumOec75+222VnrHh+9TJaY4tv8n5Vmi4oXHJtGz2d8jf1aDTsehF/b+gZ9e5H9uL8T8olOJV9fps9nfIYtr1emf8Afoaz5tv24/xPypE4kah+Gz2d8iZK1f8AM6BDSz2WpZbx8xlkVeQyp6eCR6UtmtuXqTRV3yruVGhaa0PaelJbVhcFu0jTGo5FwWGoV2u0tkeOAkkUmJVU3f2eXwGoiEFrOlsc52WhWKtZVDZ1K6uE3Ja/pDQThqbxWlH8N1RPY0wA/tRzLIxZbLOvW3GyRvkPnbBVG9GqMjZAyyD+pVKXSYACNkqnfkuWnV0RUHttuarR7JfGvqNg6cvdRCW1OAEnZN4XlxpzYJ+5WBzsmUcg/hmFFqmM8I5koxjnHlaEZCXPecUwQDenDwg5HD6rCPtPZjCXSuLTSjwM7A/RA9kIzmW2psiCG+wHKYxOLFWeJLcQyUfG4eQSiueEZRbXDON5/9k="/>
+        <radialGradient id="_Radial3" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="matrix(29.903496,0,0,30.100396,31.896323,32.120987)"><stop offset="0" style="stop-color:black;stop-opacity:1"/><stop offset="0.61" style="stop-color:rgb(15,15,15);stop-opacity:1"/><stop offset="0.85" style="stop-color:rgb(56,56,56);stop-opacity:1"/><stop offset="0.93" style="stop-color:rgb(152,152,152);stop-opacity:1"/><stop offset="1" style="stop-color:white;stop-opacity:1"/></radialGradient>
+    </defs>
+</svg>

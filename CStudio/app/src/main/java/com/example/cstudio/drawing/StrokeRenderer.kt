@@ -3,6 +3,7 @@ package com.example.cstudio.drawing
 // Dibuja trazos suavizados con presión, opacidad y modo borrador.
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.BlurMaskFilter
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PorterDuff
@@ -22,13 +23,15 @@ internal class StrokeRenderer(
     private val segmentPath = Path()
     private val eraserMode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
     private val layerBounds = RectF()
+    private var configuredBlurRadius = -1f
+    private var blurMaskFilter: BlurMaskFilter? = null
 
     fun saveLayer(canvas: Canvas, bounds: Rect): Int {
         setLayerBounds(bounds)
         return canvas.saveLayer(layerBounds.left, layerBounds.top, layerBounds.right, layerBounds.bottom, null)
     }
 
-    fun preparePaint(color: Int, isEraser: Boolean) {
+    fun preparePaint(color: Int, isEraser: Boolean, blurRadius: Float = 0f) {
         if (isEraser) {
             paint.xfermode = eraserMode
             paint.color = Color.BLACK
@@ -37,6 +40,16 @@ internal class StrokeRenderer(
             // El trazo se pinta opaco; la opacidad se aplica al renderizarlo completo.
             paint.color = Color.rgb(Color.red(color), Color.green(color), Color.blue(color))
         }
+        val requestedBlurRadius = if (isEraser) 0f else blurRadius.coerceAtLeast(0f)
+        if (requestedBlurRadius != configuredBlurRadius) {
+            configuredBlurRadius = requestedBlurRadius
+            blurMaskFilter = if (requestedBlurRadius > 0f) {
+                BlurMaskFilter(requestedBlurRadius, BlurMaskFilter.Blur.NORMAL)
+            } else {
+                null
+            }
+        }
+        paint.maskFilter = blurMaskFilter
     }
 
     /** Dibuja el trazo con la opacidad elegida aplicada al trazo completo. */

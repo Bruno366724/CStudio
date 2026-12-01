@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.PorterDuff
 import android.graphics.Rect
 import android.util.AttributeSet
 import android.view.MotionEvent
@@ -18,6 +19,7 @@ import com.example.cstudio.storage.ProjectLayerMetadata
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -74,7 +76,7 @@ class DrawingView @JvmOverloads constructor(
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
 
     private val paperPaint = Paint().apply { color = Color.WHITE }
-    private val backgroundColor = Color.LTGRAY
+    private val backgroundColor = Color.rgb(97, 97, 97)
     private val backgroundPaint = Paint().apply { color = backgroundColor }
 
     // Trazo en curso: puntos con su ancho ya suavizado
@@ -94,13 +96,48 @@ class DrawingView @JvmOverloads constructor(
     private var strokeOpacity = 1f
     private var strokeBrush: Brush = Brushes.PENCIL
     private var strokeSizeDp = 12f
+    private var strokeBlurRadiusPx = 0f
     private var strokeStartedWithFinger = false
     private var isTransforming = false
+    private var isLiquifying = false
+    private var lastLiquifyX = 0f
+    private var lastLiquifyY = 0f
+    private var liquifyBefore: Bitmap? = null
+    private var liquifyBounds: Rect? = null
+    private var liquifyTarget: Bitmap? = null
+    private var liquifyBaseline: Bitmap? = null
+    private var liquifyChanged = false
 
     private var history = History(layerStack.activeLayer.bitmap)
 
     var onMemoryError: (() -> Unit)? = null
     var onEyedropperResult: ((Int?) -> Unit)? = null
+    var onLiquifyActivationFailed: (() -> Unit)? = null
+    var liquifySettings: LiquifySettings? = null
+        set(value) {
+            if (value == null) {
+                cancelLiquifyGesture()
+                field = null
+                liquifyBaseline?.recycle()
+                liquifyBaseline = null
+                return
+            }
+            if (field == null) {
+                cancelStroke()
+                val baseline = try {
+                    layerStack.activeLayer.bitmap.copy(Bitmap.Config.ARGB_8888, true)
+                } catch (error: OutOfMemoryError) {
+                    null
+                }
+                if (baseline == null) {
+                    onMemoryError?.invoke()
+                    onLiquifyActivationFailed?.invoke()
+                    return
+                }
+                liquifyBaseline = baseline
+            }
+            field = value
+        }
     var eyedropperEnabled = false
         set(value) {
             field = value
@@ -200,7 +237,7 @@ class DrawingView @JvmOverloads constructor(
                 layerAlpha
             )
             canvas.drawBitmap(layer.bitmap, 0f, 0f, bitmapPaint)
-            strokeRenderer.preparePaint(strokeColor, false)
+            strokeRenderer.preparePaint(strokeColor, false, strokeBlurRadiusPx)
             strokeRenderer.drawBrushStroke(
                 canvas,
                 combinedStrokeOpacity(),
@@ -213,7 +250,7 @@ class DrawingView @JvmOverloads constructor(
             canvas.restoreToCount(groupSave)
         } else {
             canvas.drawBitmap(layer.bitmap, 0f, 0f, bitmapPaint)
-            strokeRenderer.preparePaint(strokeColor, false)
+            strokeRenderer.preparePaint(strokeColor, false, strokeBlurRadiusPx)
             strokeRenderer.drawBrushStroke(
                 canvas,
                 combinedStrokeOpacity(),
@@ -264,6 +301,11 @@ class DrawingView @JvmOverloads constructor(
                     return true
                 }
                 activePointerId = event.getPointerId(0)
+                if (liquifySettings != null) {
+                    startLiquify(point[0], point[1])
+                    invalidate()
+                    return true
+                }
                 startStroke(
                     point[0],
                     point[1],
@@ -277,6 +319,24 @@ class DrawingView @JvmOverloads constructor(
             MotionEvent.ACTION_MOVE -> {
                 if (isTransforming && event.pointerCount >= 2) {
                     viewport.updateGesture(event)
+                    invalidate()
+                    return true
+                }
+                if (isLiquifying) {
+                    val pointerIndex = event.findPointerIndex(activePointerId)
+                    if (pointerIndex < 0) return true
+                    for (i in 0 until event.historySize) {
+                        val point = viewport.mapToCanvas(
+                            event.getHistoricalX(pointerIndex, i),
+                            event.getHistoricalY(pointerIndex, i)
+                        )
+                        moveLiquifyTo(point[0], point[1])
+                    }
+                    val point = viewport.mapToCanvas(
+                        event.getX(pointerIndex),
+                        event.getY(pointerIndex)
+                    )
+                    moveLiquifyTo(point[0], point[1])
                     invalidate()
                     return true
                 }
@@ -318,7 +378,16 @@ class DrawingView @JvmOverloads constructor(
             }
 
             MotionEvent.ACTION_UP -> {
-                if (isDrawing) {
+                if (isLiquifying) {
+                    val pointerIndex = event.findPointerIndex(activePointerId)
+                        .takeIf { it >= 0 } ?: 0
+                    val point = viewport.mapToCanvas(
+                        event.getX(pointerIndex),
+                        event.getY(pointerIndex)
+                    )
+                    moveLiquifyTo(point[0], point[1])
+                    finishLiquifyGesture()
+                } else if (isDrawing) {
                     val pointerIndex = event.findPointerIndex(activePointerId)
                         .takeIf { it >= 0 } ?: 0
                     val pointerIsStylus =
@@ -347,6 +416,7 @@ class DrawingView @JvmOverloads constructor(
                 if (event.pointerCount >= 2) {
                     if (isStylus) {
                         activeStylus = true
+                        if (isLiquifying) finishLiquifyGesture()
                         if (strokeStartedWithFinger || isTransforming) cancelStroke()
                         val point = viewport.mapToCanvas(event.getX(actionIndex), event.getY(actionIndex))
                         if (viewport.isInsideCanvas(point[0], point[1])) {
@@ -355,13 +425,23 @@ class DrawingView @JvmOverloads constructor(
                                 return true
                             }
                             activePointerId = event.getPointerId(actionIndex)
-                            startStroke(point[0], point[1], event.getPressure(actionIndex),
-                                true, false)
+                            if (liquifySettings != null) {
+                                startLiquify(point[0], point[1])
+                            } else {
+                                startStroke(
+                                    point[0],
+                                    point[1],
+                                    event.getPressure(actionIndex),
+                                    true,
+                                    false
+                                )
+                            }
                             invalidate()
                             return true
                         }
                     }
                     if (activeStylus) return true
+                    if (isLiquifying) finishLiquifyGesture()
                     if (strokeStartedWithFinger) cancelStroke() else finishStroke()
                     isTransforming = true
                     viewport.beginGesture(event)
@@ -369,7 +449,14 @@ class DrawingView @JvmOverloads constructor(
             }
 
             MotionEvent.ACTION_POINTER_UP -> {
-                if (event.getPointerId(actionIndex) == activePointerId && isDrawing) {
+                if (event.getPointerId(actionIndex) == activePointerId && isLiquifying) {
+                    val point = viewport.mapToCanvas(
+                        event.getX(actionIndex),
+                        event.getY(actionIndex)
+                    )
+                    moveLiquifyTo(point[0], point[1])
+                    finishLiquifyGesture()
+                } else if (event.getPointerId(actionIndex) == activePointerId && isDrawing) {
                     val pointerIsStylus = actionToolType == MotionEvent.TOOL_TYPE_STYLUS
                     val point = viewport.mapToCanvas(
                         event.getX(actionIndex),
@@ -556,6 +643,7 @@ class DrawingView @JvmOverloads constructor(
     fun addLayer(): Boolean {
         cancelStroke()
         if (!layerStack.addLayer()) return false
+        refreshLiquifyBaseline()
         invalidate()
         onLayersChanged?.invoke()
         return true
@@ -568,6 +656,7 @@ class DrawingView @JvmOverloads constructor(
         history.removeEntriesFor(removed.bitmap)
         layerStack.remove(layerStack.activeIndex) ?: return false
         removed.bitmap.recycle()
+        refreshLiquifyBaseline()
         invalidate()
         onLayersChanged?.invoke()
         return true
@@ -576,6 +665,7 @@ class DrawingView @JvmOverloads constructor(
     fun moveLayer(index: Int, delta: Int): Boolean {
         cancelStroke()
         if (!layerStack.move(index, delta)) return false
+        refreshLiquifyBaseline()
         invalidate()
         onLayersChanged?.invoke()
         return true
@@ -584,6 +674,7 @@ class DrawingView @JvmOverloads constructor(
     fun selectLayer(index: Int) {
         if (layerStack.select(index)) {
             cancelStroke()
+            refreshLiquifyBaseline()
             invalidate()
             onLayersChanged?.invoke()
         }
@@ -671,6 +762,7 @@ class DrawingView @JvmOverloads constructor(
         viewport = Viewport(width, height)
         strokeRenderer = StrokeRenderer(width, height)
         history = History(layerStack.activeLayer.bitmap)
+        refreshLiquifyBaseline()
         oldBitmaps.forEach { old ->
             if (replacements.none { it.bitmap === old } && !old.isRecycled) old.recycle()
         }
@@ -695,6 +787,209 @@ class DrawingView @JvmOverloads constructor(
             (brush.minWidthRatio + (1f - brush.minWidthRatio) * p)
     }
 
+    private fun startLiquify(x: Float, y: Float) {
+        isDrawing = false
+        pointCount = 0
+        isLiquifying = true
+        liquifyTarget = layerStack.activeLayer.bitmap
+        lastLiquifyX = x
+        lastLiquifyY = y
+        liquifyChanged = false
+    }
+
+    private fun moveLiquifyTo(x: Float, y: Float) {
+        if (!isLiquifying) return
+        val settings = liquifySettings ?: return
+        val startX = lastLiquifyX
+        val startY = lastLiquifyY
+        val distance = hypot(x - startX, y - startY)
+        if (distance < 0.01f) return
+
+        val radius = maxOf(
+            settings.sizeDp * density / viewport.fitScale / 2f,
+            1f
+        )
+        val stepLength = maxOf(radius * 0.3f, 1f)
+        val steps = ceil(distance / stepLength).toInt().coerceIn(1, MAX_LIQUIFY_STEPS)
+        var previousX = startX
+        var previousY = startY
+        for (step in 1..steps) {
+            if (!isLiquifying) return
+            val fraction = step.toFloat() / steps
+            val nextX = startX + (x - startX) * fraction
+            val nextY = startY + (y - startY) * fraction
+            applyLiquifySample(
+                centerX = nextX,
+                centerY = nextY,
+                deltaX = nextX - previousX,
+                deltaY = nextY - previousY,
+                radius = radius,
+                settings = settings
+            )
+            previousX = nextX
+            previousY = nextY
+        }
+        lastLiquifyX = x
+        lastLiquifyY = y
+    }
+
+    private fun applyLiquifySample(
+        centerX: Float,
+        centerY: Float,
+        deltaX: Float,
+        deltaY: Float,
+        radius: Float,
+        settings: LiquifySettings
+    ) {
+        val target = liquifyTarget ?: return
+        val bounds = LiquifyEngine.affectedBounds(
+            centerX,
+            centerY,
+            radius,
+            target.width,
+            target.height
+        ) ?: return
+        try {
+            includeLiquifyBounds(bounds, target)
+            liquifyChanged = LiquifyEngine.apply(
+                target = target,
+                baseline = checkNotNull(liquifyBaseline),
+                settings = settings,
+                centerX = centerX,
+                centerY = centerY,
+                deltaX = deltaX,
+                deltaY = deltaY,
+                radius = radius
+            ) || liquifyChanged
+        } catch (error: OutOfMemoryError) {
+            cancelLiquifyGesture()
+            onMemoryError?.invoke()
+        }
+    }
+
+    private fun includeLiquifyBounds(bounds: Rect, target: Bitmap) {
+        val oldBounds = liquifyBounds
+        if (oldBounds == null) {
+            liquifyBefore = history.capture(bounds, target)
+            liquifyBounds = Rect(bounds)
+            return
+        }
+
+        val expandedBounds = Rect(oldBounds).apply { union(bounds) }
+        if (expandedBounds == oldBounds) return
+
+        val expanded = Bitmap.createBitmap(
+            expandedBounds.width(),
+            expandedBounds.height(),
+            Bitmap.Config.ARGB_8888
+        )
+        try {
+            val canvas = Canvas(expanded)
+            canvas.drawBitmap(
+                target,
+                -expandedBounds.left.toFloat(),
+                -expandedBounds.top.toFloat(),
+                null
+            )
+            val localOldBounds = Rect(
+                oldBounds.left - expandedBounds.left,
+                oldBounds.top - expandedBounds.top,
+                oldBounds.right - expandedBounds.left,
+                oldBounds.bottom - expandedBounds.top
+            )
+            canvas.save()
+            canvas.clipRect(localOldBounds)
+            canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+            canvas.drawBitmap(
+                checkNotNull(liquifyBefore),
+                localOldBounds.left.toFloat(),
+                localOldBounds.top.toFloat(),
+                null
+            )
+            canvas.restore()
+        } catch (error: OutOfMemoryError) {
+            expanded.recycle()
+            throw error
+        }
+        liquifyBefore?.recycle()
+        liquifyBefore = expanded
+        liquifyBounds = expandedBounds
+    }
+
+    private fun finishLiquifyGesture() {
+        if (!isLiquifying) return
+        isLiquifying = false
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+        val before = liquifyBefore
+        val bounds = liquifyBounds
+        val target = liquifyTarget
+        liquifyBefore = null
+        liquifyBounds = null
+        liquifyTarget = null
+
+        if (liquifyChanged && before != null && bounds != null && target != null) {
+            try {
+                history.commit(bounds, before, target)
+                layerStack.layers.firstOrNull { it.bitmap === target }?.pixelVersion++
+                onStrokeCommitted?.invoke()
+            } catch (error: OutOfMemoryError) {
+                restoreLiquifySnapshot(target, bounds, before)
+                before.recycle()
+                onMemoryError?.invoke()
+            }
+        } else {
+            before?.recycle()
+        }
+        liquifyChanged = false
+        invalidate()
+    }
+
+    private fun cancelLiquifyGesture() {
+        val before = liquifyBefore
+        val bounds = liquifyBounds
+        val target = liquifyTarget
+        if (before != null && bounds != null && target != null) {
+            restoreLiquifySnapshot(target, bounds, before)
+            before.recycle()
+        }
+        liquifyBefore = null
+        liquifyBounds = null
+        liquifyTarget = null
+        liquifyChanged = false
+        isLiquifying = false
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+        invalidate()
+    }
+
+    private fun restoreLiquifySnapshot(target: Bitmap, bounds: Rect, snapshot: Bitmap) {
+        val canvas = Canvas(target)
+        canvas.save()
+        canvas.clipRect(bounds)
+        canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+        canvas.drawBitmap(snapshot, bounds.left.toFloat(), bounds.top.toFloat(), null)
+        canvas.restore()
+    }
+
+    private fun refreshLiquifyBaseline() {
+        if (liquifySettings == null) return
+        cancelLiquifyGesture()
+        val replacement = try {
+            layerStack.activeLayer.bitmap.copy(Bitmap.Config.ARGB_8888, true)
+        } catch (error: OutOfMemoryError) {
+            null
+        }
+        if (replacement == null) {
+            liquifyBaseline?.recycle()
+            liquifyBaseline = null
+            liquifySettings = null
+            onMemoryError?.invoke()
+            onLiquifyActivationFailed?.invoke()
+            return
+        }
+        liquifyBaseline?.recycle()
+        liquifyBaseline = replacement
+    }
+
     private fun startStroke(
         x: Float,
         y: Float,
@@ -707,6 +1002,9 @@ class DrawingView @JvmOverloads constructor(
         strokeSizeDp = brushSettings.sizeDp
         strokeColor = brushSettings.color
         strokeOpacity = brushSettings.opacity
+        strokeBlurRadiusPx = (
+            strokeSizeDp * density / viewport.fitScale * strokeBrush.blurRadiusRatio
+        ).coerceAtMost(MAX_STROKE_BLUR_RADIUS_PX)
         strokeStartedWithFinger = isFinger
         pointCount = 0
         strokeMinX = x
@@ -765,7 +1063,11 @@ class DrawingView @JvmOverloads constructor(
             var before: Bitmap? = null
             try {
                 before = history.capture(bounds, layer.bitmap)
-                strokeRenderer.preparePaint(strokeColor, strokeBrush.isEraser)
+                strokeRenderer.preparePaint(
+                    strokeColor,
+                    strokeBrush.isEraser,
+                    strokeBlurRadiusPx
+                )
                 if (strokeBrush.isEraser) {
                     strokeRenderer.replayStroke(layer.canvas, pointsX, pointsY, pointsW, pointCount)
                 } else {
@@ -794,7 +1096,7 @@ class DrawingView @JvmOverloads constructor(
     }
 
     private fun combinedStrokeOpacity(): Float =
-        strokeOpacity * (Color.alpha(strokeColor) / 255f)
+        strokeOpacity * strokeBrush.opacityMultiplier * (Color.alpha(strokeColor) / 255f)
 
     private fun sampleColorAtViewPoint(x: Float, y: Float): Int? {
         val point = viewport.mapToCanvas(x, y)
@@ -823,7 +1125,7 @@ class DrawingView @JvmOverloads constructor(
     }
 
     private fun strokeBounds(): Rect {
-        val padding = strokeMaxWidth / 2f + 2f
+        val padding = strokeMaxWidth / 2f + strokeBlurRadiusPx * 3f + 2f
         val left = floor(strokeMinX - padding).toInt().coerceIn(0, currentCanvasWidth - 1)
         val top = floor(strokeMinY - padding).toInt().coerceIn(0, currentCanvasHeight - 1)
         val right = ceil(strokeMaxX + padding).toInt().coerceIn(left + 1, currentCanvasWidth)
@@ -833,6 +1135,7 @@ class DrawingView @JvmOverloads constructor(
     }
 
     private fun cancelStroke() {
+        cancelLiquifyGesture()
         isDrawing = false
         pointCount = 0
         activePointerId = MotionEvent.INVALID_POINTER_ID
@@ -841,5 +1144,7 @@ class DrawingView @JvmOverloads constructor(
 
     private companion object {
         const val THUMBNAIL_SIZE = 256
+        const val MAX_STROKE_BLUR_RADIUS_PX = 64f
+        const val MAX_LIQUIFY_STEPS = 64
     }
 }

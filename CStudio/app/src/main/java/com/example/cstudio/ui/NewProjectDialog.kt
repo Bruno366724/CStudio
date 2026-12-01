@@ -34,9 +34,9 @@ fun NewProjectDialog(
 ) {
     val presets = remember {
         listOf(
+            CanvasPreset("HD 1920 × 1080", 1920, 1080),
             CanvasPreset("Cuadrado 2048 × 2048", 2048, 2048),
             CanvasPreset("Cuadrado 1080 × 1080", 1080, 1080),
-            CanvasPreset("HD 1920 × 1080", 1920, 1080),
             CanvasPreset("Vertical 1080 × 1920", 1080, 1920),
             CanvasPreset("A4 vertical 2480 × 3508", 2480, 3508),
             CanvasPreset("4K UHD 3840 × 2160", 3840, 2160),
@@ -66,7 +66,9 @@ fun NewProjectDialog(
         title = { Text("Nuevo proyecto") },
         text = {
             Column(
-                modifier = Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
+                modifier = Modifier
+                    .heightIn(max = 600.dp)
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 OutlinedTextField(

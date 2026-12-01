@@ -103,7 +103,7 @@ class ExampleInstrumentedTest {
         }
 
         val transformed = drawView(view)
-        assertEquals(Color.LTGRAY, transformed.getPixel(20, 250))
+        assertEquals(Color.rgb(97, 97, 97), transformed.getPixel(20, 250))
         assertEquals(Color.WHITE, transformed.getPixel(275, 250))
 
         instrumentation.runOnMainSync {
@@ -133,7 +133,7 @@ class ExampleInstrumentedTest {
         }
 
         val preview = drawView(view)
-        assertEquals(Color.LTGRAY, preview.getPixel(250, 45))
+        assertEquals(Color.rgb(97, 97, 97), preview.getPixel(250, 45))
         assertEquals(Color.WHITE, preview.getPixel(250, 200))
         assertEquals(Color.BLACK, preview.getPixel(250, 245))
 
@@ -142,7 +142,7 @@ class ExampleInstrumentedTest {
             dispatchTouch(view, downTime, downTime + 10, MotionEvent.ACTION_UP, floatArrayOf(250f), floatArrayOf(230f))
         }
         val committed = drawView(view)
-        assertEquals(Color.LTGRAY, committed.getPixel(250, 45))
+        assertEquals(Color.rgb(97, 97, 97), committed.getPixel(250, 45))
         assertEquals(Color.WHITE, committed.getPixel(250, 200))
         assertEquals(Color.BLACK, committed.getPixel(250, 245))
     }

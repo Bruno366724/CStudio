@@ -41,10 +41,12 @@ import androidx.lifecycle.lifecycleScope
 import com.example.cstudio.brush.BrushSettings
 import com.example.cstudio.brush.Brushes
 import com.example.cstudio.color.RecentColorsRepository
+import com.example.cstudio.color.SavedPalettesRepository
 import com.example.cstudio.drawing.DrawingView
 import com.example.cstudio.drawing.LayerInfo
 import com.example.cstudio.drawing.LayerStack
 import com.example.cstudio.drawing.LayerPixelSnapshot
+import com.example.cstudio.drawing.LiquifySettings
 import com.example.cstudio.storage.AutoSaveDebouncer
 import com.example.cstudio.storage.ExportFormat
 import com.example.cstudio.storage.ExportOptions
@@ -53,12 +55,12 @@ import com.example.cstudio.storage.ImageExporter
 import com.example.cstudio.storage.ProjectMetadata
 import com.example.cstudio.storage.ProjectStorage
 import com.example.cstudio.storage.StoredProject
-import com.example.cstudio.ui.ColorPickerDialog
+import com.example.cstudio.ui.EditorToolbar
+import com.example.cstudio.ui.EditorColors
 import com.example.cstudio.ui.ExportDialog
 import com.example.cstudio.ui.HomeScreen
 import com.example.cstudio.ui.LayersPanel
 import com.example.cstudio.ui.NewProjectDialog
-import com.example.cstudio.ui.ToolBar
 import com.example.cstudio.ui.theme.CStudioTheme
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CancellationException
@@ -95,6 +97,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var projectStorage: ProjectStorage
     private lateinit var autoSaveDebouncer: AutoSaveDebouncer
     private lateinit var recentColorsRepository: RecentColorsRepository
+    private lateinit var savedPalettesRepository: SavedPalettesRepository
     private var currentProject: ProjectMetadata? = null
     private var projectReady = false
     private var restoredProjectId: String? = null
@@ -103,11 +106,11 @@ class MainActivity : ComponentActivity() {
     private var homeLoading by mutableStateOf(true)
     private var newProjectDialogVisible by mutableStateOf(false)
     private var exportDialogVisible by mutableStateOf(false)
-    private var colorPickerDialogVisible by mutableStateOf(false)
     private var layersPanelVisible by mutableStateOf(false)
     private var layerInfos by mutableStateOf<List<LayerInfo>>(emptyList())
     private var activeLayerIndex by mutableStateOf(0)
     private var eyedropperMode by mutableStateOf(false)
+    private var liquifySettings by mutableStateOf<LiquifySettings?>(null)
     private var pendingExportOptions: ExportOptions? = null
     private var lastBlockedToastMillis: Long? = null
     private var isBusy = false
@@ -130,8 +133,12 @@ class MainActivity : ComponentActivity() {
 
         drawingView = DrawingView(this)
         drawingView.onMemoryError = ::showMemoryError
+        drawingView.onLiquifyActivationFailed = { liquifySettings = null }
         projectStorage = ProjectStorage(filesDir)
         recentColorsRepository = RecentColorsRepository(
+            getSharedPreferences(COLOR_PREFERENCES_NAME, MODE_PRIVATE)
+        )
+        savedPalettesRepository = SavedPalettesRepository(
             getSharedPreferences(COLOR_PREFERENCES_NAME, MODE_PRIVATE)
         )
         autoSaveDebouncer = AutoSaveDebouncer(lifecycleScope, AUTO_SAVE_DELAY_MS) {
@@ -168,8 +175,6 @@ class MainActivity : ComponentActivity() {
                     newProjectDialogVisible = false
                 } else if (exportDialogVisible) {
                     exportDialogVisible = false
-                } else if (colorPickerDialogVisible) {
-                    colorPickerDialogVisible = false
                 } else if (layersPanelVisible) {
                     layersPanelVisible = false
                 } else if (eyedropperMode) {
@@ -199,6 +204,9 @@ class MainActivity : ComponentActivity() {
                 var recentColors by remember {
                     mutableStateOf(recentColorsRepository.getRecentColors())
                 }
+                var savedPalettes by remember {
+                    mutableStateOf(savedPalettesRepository.getPalettes())
+                }
                 var brushSettings by remember {
                     mutableStateOf(
                     BrushSettings(
@@ -224,10 +232,7 @@ class MainActivity : ComponentActivity() {
                             ).show()
                         } else {
                             eyedropperMode = false
-                            brushSettings = brushSettings.copy(
-                                color = color,
-                                brush = Brushes.PENCIL
-                            )
+                            brushSettings = brushSettings.copy(color = color)
                             onColorSelectionFinished(color)
                         }
                     }
@@ -245,56 +250,115 @@ class MainActivity : ComponentActivity() {
                             onDeleteProject = ::deleteProject
                         )
                     } else {
-                        Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-                            ToolBar(
+                        Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                            AndroidView(
+                                modifier = Modifier.fillMaxSize().clipToBounds(),
+                                factory = { drawingView },
+                                update = { view ->
+                                    view.brushSettings = brushSettings
+                                    view.liquifySettings = liquifySettings
+                                }
+                            )
+
+                            EditorToolbar(
                                 settings = brushSettings,
+                                recentColors = recentColors,
+                                palettes = savedPalettes,
+                                layersPanelOpen = layersPanelVisible,
+                                eyedropperActive = eyedropperMode,
+                                liquifySettings = liquifySettings,
                                 onSettingsChange = { brushSettings = it },
-                                onClear = { drawingView.clear() },
+                                onLiquifySettingsChange = { liquifySettings = it },
+                                onColorChanged = { color ->
+                                    brushSettings = brushSettings.copy(color = color)
+                                },
+                                onColorSelectionFinished = onColorSelectionFinished,
+                                onClearRecent = {
+                                    recentColorsRepository.clearHistory()
+                                    recentColors = emptyList()
+                                },
+                                onCreatePalette = { name ->
+                                    savedPalettesRepository.createPalette(name, brushSettings.color)
+                                        .also {
+                                            if (it) {
+                                                savedPalettes = savedPalettesRepository.getPalettes()
+                                            }
+                                        }
+                                },
+                                onAddColorToPalette = { name, color ->
+                                    if (savedPalettesRepository.addColor(name, color)) {
+                                        savedPalettes = savedPalettesRepository.getPalettes()
+                                    } else {
+                                        Toast.makeText(
+                                            this@MainActivity,
+                                            "Ese color ya está en la paleta.",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                },
+                                onDeletePalette = { name ->
+                                    savedPalettesRepository.deletePalette(name)
+                                    savedPalettes = savedPalettesRepository.getPalettes()
+                                },
                                 onUndo = { drawingView.undo() },
                                 onRedo = { drawingView.redo() },
                                 onResetViewport = { drawingView.resetViewport() },
+                                onClear = { drawingView.clear() },
                                 onExport = { exportDialogVisible = true },
                                 onHome = {
                                     eyedropperMode = false
                                     drawingView.eyedropperEnabled = false
                                     lifecycleScope.launch { navigateHome() }
                                 },
-                                onColorSelectionFinished = onColorSelectionFinished,
-                                onOpenColorPicker = { colorPickerDialogVisible = true },
-                                onLayers = { layersPanelVisible = !layersPanelVisible }
-                            )
-                            Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
-                                AndroidView(
-                                    modifier = Modifier.fillMaxSize().clipToBounds(),
-                                    factory = { drawingView },
-                                    update = { view -> view.brushSettings = brushSettings }
-                                )
-                                if (eyedropperMode) {
-                                    Row(
-                                        modifier = Modifier
-                                            .align(Alignment.TopCenter)
-                                            .fillMaxWidth()
-                                            .background(MaterialTheme.colorScheme.secondaryContainer)
-                                            .padding(horizontal = 12.dp, vertical = 4.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
+                                onEyedropper = {
+                                    eyedropperMode = !eyedropperMode
+                                    drawingView.eyedropperEnabled = eyedropperMode
+                                    if (eyedropperMode) {
+                                        Toast.makeText(
+                                            this@MainActivity,
                                             "Toca el lienzo para tomar un color.",
-                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        TextButton(
-                                            onClick = {
-                                                eyedropperMode = false
-                                                drawingView.eyedropperEnabled = false
-                                            }
-                                        ) {
-                                            Text("Cancelar")
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                },
+                                onLayers = { layersPanelVisible = !layersPanelVisible },
+                                onUnavailableTool = {
+                                    Toast.makeText(
+                                        this@MainActivity,
+                                        "Esta herramienta todavía no está disponible.",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            )
+
+                            if (eyedropperMode) {
+                                Row(
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .fillMaxWidth()
+                                        .padding(top = 72.dp)
+                                        .background(EditorColors.button)
+                                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "Toca el lienzo para tomar un color.",
+                                        color = EditorColors.content,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            eyedropperMode = false
+                                            drawingView.eyedropperEnabled = false
                                         }
+                                    ) {
+                                        Text("Cancelar")
                                     }
                                 }
-                                if (layersPanelVisible) {
+                            }
+                            if (layersPanelVisible) {
+                                MaterialTheme(colorScheme = EditorColors.colorScheme) {
                                     LayersPanel(
                                         layers = layerInfos,
                                         activeLayerIndex = activeLayerIndex,
@@ -321,6 +385,7 @@ class MainActivity : ComponentActivity() {
                                             }
                                         },
                                         onMove = drawingView::moveLayer,
+                                        onClear = drawingView::clear,
                                         onDelete = { drawingView.removeActiveLayer() },
                                         onDismiss = { layersPanelVisible = false },
                                         modifier = Modifier
@@ -356,37 +421,6 @@ class MainActivity : ComponentActivity() {
                                 } else {
                                     exportDrawing(options)
                                 }
-                            }
-                        )
-                    }
-                    if (colorPickerDialogVisible && currentScreen == MainScreen.EDITOR) {
-                        ColorPickerDialog(
-                            argb = brushSettings.color,
-                            recentColors = recentColors,
-                            onColorChanged = { color ->
-                                brushSettings = brushSettings.copy(
-                                    color = color,
-                                    brush = Brushes.PENCIL
-                                )
-                            },
-                            onSelectionFinished = onColorSelectionFinished,
-                            onClearHistory = {
-                                recentColorsRepository.clearHistory()
-                                recentColors = emptyList()
-                            },
-                            onRequestEyedropper = {
-                                colorPickerDialogVisible = false
-                                eyedropperMode = true
-                                drawingView.eyedropperEnabled = true
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    "Toca el lienzo para tomar un color.",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            },
-                            onDismiss = {
-                                onColorSelectionFinished(brushSettings.color)
-                                colorPickerDialogVisible = false
                             }
                         )
                     }

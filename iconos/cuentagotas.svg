@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg width="100%" height="100%" viewBox="0 0 64 64" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xml:space="preserve" xmlns:affinity="https://www.affinity.studio/" style="fill-rule:evenodd;clip-rule:evenodd;stroke-linecap:round;stroke-miterlimit:6;">
+    <g id="btn_pincel">
+        <g transform="matrix(0.711624,0.702561,-0.568972,0.576312,35.830669,-14.309904)">
+            <path d="M26.618,6.408C24.685,6.408 23.116,8.345 23.116,10.732L23.116,19.982C23.116,22.369 24.685,24.306 26.618,24.306C28.55,24.306 30.12,22.369 30.12,19.982L30.12,10.732C30.12,8.345 28.55,6.408 26.618,6.408Z"/>
+        </g>
+        <g transform="matrix(0.711624,0.702561,-0.702561,0.711624,38.162497,-16.315269)">
+            <path d="M30.215,19.181C31.2,19.181 32,19.98 32,20.965C32,21.95 31.2,22.75 30.215,22.75L22.519,22.75C21.534,22.75 20.734,21.95 20.734,20.965C20.734,19.98 21.534,19.181 22.519,19.181L30.215,19.181Z"/>
+        </g>
+        <g transform="matrix(0.711624,0.702561,-0.847075,0.858002,35.67209,-21.810223)">
+            <rect x="28.498" y="19.181" width="7.004" height="26.231" style="fill:none;stroke:black;stroke-width:0.9px;"/>
+        </g>
+        <g transform="matrix(0.666481,0.657992,0.702561,-0.711624,-41.456051,59.219949)">
+            <path d="M33.751,50.807L35.502,56.183L28.498,56.183L30.249,50.807L33.751,50.807Z" style="fill:none;stroke:black;stroke-width:1.03px;"/>
+        </g>
+        <g transform="matrix(0.986928,0,0,1.140784,-2.549433,-7.492716)">
+            <path d="M17.173,47.774C17.173,47.774 19.774,52.285 19.774,54.218C19.774,55.46 18.609,56.469 17.173,56.469C15.738,56.469 14.572,55.46 14.572,54.218C14.572,52.285 17.173,47.774 17.173,47.774Z" style="fill:none;stroke:black;stroke-width:0.94px;"/>
+        </g>
+    </g>
+</svg>

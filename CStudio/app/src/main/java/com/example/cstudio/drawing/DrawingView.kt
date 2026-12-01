@@ -102,11 +102,13 @@ class DrawingView @JvmOverloads constructor(
     private var isLiquifying = false
     private var lastLiquifyX = 0f
     private var lastLiquifyY = 0f
-    private var liquifyBefore: Bitmap? = null
+    private var liquifySnapshotPixels: IntArray? = null
+    private var liquifySnapshotStorageBounds: Rect? = null
     private var liquifyBounds: Rect? = null
     private var liquifyTarget: Bitmap? = null
     private var liquifyBaseline: Bitmap? = null
     private var liquifyChanged = false
+    private val liquifyWorkspace = LiquifyWorkspace()
 
     private var history = History(layerStack.activeLayer.bitmap)
 
@@ -120,6 +122,7 @@ class DrawingView @JvmOverloads constructor(
                 field = null
                 liquifyBaseline?.recycle()
                 liquifyBaseline = null
+                liquifyWorkspace.clear()
                 return
             }
             if (field == null) {
@@ -325,13 +328,7 @@ class DrawingView @JvmOverloads constructor(
                 if (isLiquifying) {
                     val pointerIndex = event.findPointerIndex(activePointerId)
                     if (pointerIndex < 0) return true
-                    for (i in 0 until event.historySize) {
-                        val point = viewport.mapToCanvas(
-                            event.getHistoricalX(pointerIndex, i),
-                            event.getHistoricalY(pointerIndex, i)
-                        )
-                        moveLiquifyTo(point[0], point[1])
-                    }
+                    // Coalesce historical points: each liquify sample scans a bitmap region.
                     val point = viewport.mapToCanvas(
                         event.getX(pointerIndex),
                         event.getY(pointerIndex)
@@ -385,7 +382,7 @@ class DrawingView @JvmOverloads constructor(
                         event.getX(pointerIndex),
                         event.getY(pointerIndex)
                     )
-                    moveLiquifyTo(point[0], point[1])
+                    moveLiquifyTo(point[0], point[1], force = true)
                     finishLiquifyGesture()
                 } else if (isDrawing) {
                     val pointerIndex = event.findPointerIndex(activePointerId)
@@ -454,7 +451,7 @@ class DrawingView @JvmOverloads constructor(
                         event.getX(actionIndex),
                         event.getY(actionIndex)
                     )
-                    moveLiquifyTo(point[0], point[1])
+                    moveLiquifyTo(point[0], point[1], force = true)
                     finishLiquifyGesture()
                 } else if (event.getPointerId(actionIndex) == activePointerId && isDrawing) {
                     val pointerIsStylus = actionToolType == MotionEvent.TOOL_TYPE_STYLUS
@@ -797,7 +794,7 @@ class DrawingView @JvmOverloads constructor(
         liquifyChanged = false
     }
 
-    private fun moveLiquifyTo(x: Float, y: Float) {
+    private fun moveLiquifyTo(x: Float, y: Float, force: Boolean = false) {
         if (!isLiquifying) return
         val settings = liquifySettings ?: return
         val startX = lastLiquifyX
@@ -809,7 +806,8 @@ class DrawingView @JvmOverloads constructor(
             settings.sizeDp * density / viewport.fitScale / 2f,
             1f
         )
-        val stepLength = maxOf(radius * 0.3f, 1f)
+        if (!force && distance < radius * MIN_LIQUIFY_MOVE_RATIO) return
+        val stepLength = maxOf(radius * 0.6f, distance / MAX_LIQUIFY_STEPS, 1f)
         val steps = ceil(distance / stepLength).toInt().coerceIn(1, MAX_LIQUIFY_STEPS)
         var previousX = startX
         var previousY = startY
@@ -859,7 +857,8 @@ class DrawingView @JvmOverloads constructor(
                 centerY = centerY,
                 deltaX = deltaX,
                 deltaY = deltaY,
-                radius = radius
+                radius = radius,
+                workspace = liquifyWorkspace
             ) || liquifyChanged
         } catch (error: OutOfMemoryError) {
             cancelLiquifyGesture()
@@ -870,104 +869,220 @@ class DrawingView @JvmOverloads constructor(
     private fun includeLiquifyBounds(bounds: Rect, target: Bitmap) {
         val oldBounds = liquifyBounds
         if (oldBounds == null) {
-            liquifyBefore = history.capture(bounds, target)
+            val pixels = IntArray(bounds.width() * bounds.height())
+            target.getPixels(
+                pixels,
+                0,
+                bounds.width(),
+                bounds.left,
+                bounds.top,
+                bounds.width(),
+                bounds.height()
+            )
+            liquifySnapshotPixels = pixels
+            liquifySnapshotStorageBounds = Rect(bounds)
             liquifyBounds = Rect(bounds)
             return
         }
 
         val expandedBounds = Rect(oldBounds).apply { union(bounds) }
         if (expandedBounds == oldBounds) return
-
-        val expanded = Bitmap.createBitmap(
-            expandedBounds.width(),
-            expandedBounds.height(),
-            Bitmap.Config.ARGB_8888
-        )
-        try {
-            val canvas = Canvas(expanded)
-            canvas.drawBitmap(
-                target,
-                -expandedBounds.left.toFloat(),
-                -expandedBounds.top.toFloat(),
-                null
+        var storageBounds = checkNotNull(liquifySnapshotStorageBounds)
+        var pixels = checkNotNull(liquifySnapshotPixels)
+        if (!storageBounds.contains(expandedBounds)) {
+            val requiredWidth = expandedBounds.width()
+            val requiredHeight = expandedBounds.height()
+            val storageWidth = maxOf(
+                requiredWidth,
+                minOf(target.width, maxOf(storageBounds.width() * 2, requiredWidth))
             )
-            val localOldBounds = Rect(
-                oldBounds.left - expandedBounds.left,
-                oldBounds.top - expandedBounds.top,
-                oldBounds.right - expandedBounds.left,
-                oldBounds.bottom - expandedBounds.top
+            val storageHeight = maxOf(
+                requiredHeight,
+                minOf(target.height, maxOf(storageBounds.height() * 2, requiredHeight))
             )
-            canvas.save()
-            canvas.clipRect(localOldBounds)
-            canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-            canvas.drawBitmap(
-                checkNotNull(liquifyBefore),
-                localOldBounds.left.toFloat(),
-                localOldBounds.top.toFloat(),
-                null
-            )
-            canvas.restore()
-        } catch (error: OutOfMemoryError) {
-            expanded.recycle()
-            throw error
+            val newStorageBounds = Rect(
+                (expandedBounds.left - (storageWidth - requiredWidth) / 2)
+                    .coerceIn(0, target.width - storageWidth),
+                (expandedBounds.top - (storageHeight - requiredHeight) / 2)
+                    .coerceIn(0, target.height - storageHeight),
+                0,
+                0
+            ).apply {
+                right = left + storageWidth
+                bottom = top + storageHeight
+            }
+            val expandedPixels = IntArray(storageWidth * storageHeight)
+            for (y in oldBounds.top until oldBounds.bottom) {
+                val oldOffset = (y - storageBounds.top) * storageBounds.width() -
+                    storageBounds.left + oldBounds.left
+                val newOffset = (y - newStorageBounds.top) * storageWidth -
+                    newStorageBounds.left + oldBounds.left
+                System.arraycopy(pixels, oldOffset, expandedPixels, newOffset, oldBounds.width())
+            }
+            pixels = expandedPixels
+            storageBounds = newStorageBounds
+            liquifySnapshotPixels = pixels
+            liquifySnapshotStorageBounds = storageBounds
         }
-        liquifyBefore?.recycle()
-        liquifyBefore = expanded
+
+        captureLiquifySnapshotStrips(target, pixels, storageBounds, oldBounds, expandedBounds)
         liquifyBounds = expandedBounds
+    }
+
+    private fun captureLiquifySnapshotStrips(
+        target: Bitmap,
+        pixels: IntArray,
+        storageBounds: Rect,
+        oldBounds: Rect?,
+        newBounds: Rect
+    ) {
+        fun capture(left: Int, top: Int, right: Int, bottom: Int) {
+            if (right <= left || bottom <= top) return
+            val offset = (top - storageBounds.top) * storageBounds.width() +
+                left - storageBounds.left
+            target.getPixels(
+                pixels,
+                offset,
+                storageBounds.width(),
+                left,
+                top,
+                right - left,
+                bottom - top
+            )
+        }
+
+        if (oldBounds == null) {
+            capture(newBounds.left, newBounds.top, newBounds.right, newBounds.bottom)
+            return
+        }
+        capture(newBounds.left, newBounds.top, newBounds.right, oldBounds.top)
+        capture(newBounds.left, oldBounds.bottom, newBounds.right, newBounds.bottom)
+        val overlapTop = maxOf(newBounds.top, oldBounds.top)
+        val overlapBottom = minOf(newBounds.bottom, oldBounds.bottom)
+        capture(newBounds.left, overlapTop, oldBounds.left, overlapBottom)
+        capture(oldBounds.right, overlapTop, newBounds.right, overlapBottom)
+    }
+
+    private fun createLiquifySnapshot(
+        bounds: Rect,
+        pixels: IntArray,
+        storageBounds: Rect
+    ): Bitmap {
+        val snapshot = Bitmap.createBitmap(bounds.width(), bounds.height(), Bitmap.Config.ARGB_8888)
+        try {
+            snapshot.setPixels(
+                pixels,
+                (bounds.top - storageBounds.top) * storageBounds.width() +
+                    bounds.left - storageBounds.left,
+                storageBounds.width(),
+                0,
+                0,
+                bounds.width(),
+                bounds.height()
+            )
+            return snapshot
+        } catch (error: OutOfMemoryError) {
+            snapshot.recycle()
+            throw error
+        } catch (exception: Exception) {
+            snapshot.recycle()
+            throw exception
+        }
     }
 
     private fun finishLiquifyGesture() {
         if (!isLiquifying) return
         isLiquifying = false
         activePointerId = MotionEvent.INVALID_POINTER_ID
-        val before = liquifyBefore
+        val snapshotBounds = liquifyBounds
+        val snapshotPixels = liquifySnapshotPixels
+        val snapshotStorageBounds = liquifySnapshotStorageBounds
         val bounds = liquifyBounds
         val target = liquifyTarget
-        liquifyBefore = null
+        liquifySnapshotPixels = null
+        liquifySnapshotStorageBounds = null
         liquifyBounds = null
         liquifyTarget = null
 
-        if (liquifyChanged && before != null && bounds != null && target != null) {
+        if (
+            liquifyChanged && snapshotBounds != null && snapshotPixels != null &&
+            snapshotStorageBounds != null && bounds != null && target != null
+        ) {
+            var before: Bitmap? = null
             try {
+                before = createLiquifySnapshot(bounds, snapshotPixels, snapshotStorageBounds)
                 history.commit(bounds, before, target)
+                before = null
                 layerStack.layers.firstOrNull { it.bitmap === target }?.pixelVersion++
                 onStrokeCommitted?.invoke()
             } catch (error: OutOfMemoryError) {
-                restoreLiquifySnapshot(target, bounds, before)
-                before.recycle()
+                restoreLiquifySnapshot(
+                    target,
+                    bounds,
+                    snapshotPixels,
+                    snapshotStorageBounds
+                )
+                before?.recycle()
                 onMemoryError?.invoke()
             }
         } else {
-            before?.recycle()
+            snapshotBounds?.let { snapshot ->
+                if (snapshotPixels != null && snapshotStorageBounds != null && target != null) {
+                    if (liquifyChanged) {
+                        restoreLiquifySnapshot(
+                            target,
+                            snapshot,
+                            snapshotPixels,
+                            snapshotStorageBounds
+                        )
+                    }
+                }
+            }
         }
         liquifyChanged = false
+        liquifyWorkspace.clear()
         invalidate()
     }
 
     private fun cancelLiquifyGesture() {
-        val before = liquifyBefore
+        val snapshot = liquifyBounds
+        val pixels = liquifySnapshotPixels
+        val storageBounds = liquifySnapshotStorageBounds
         val bounds = liquifyBounds
         val target = liquifyTarget
-        if (before != null && bounds != null && target != null) {
-            restoreLiquifySnapshot(target, bounds, before)
-            before.recycle()
+        if (
+            snapshot != null && pixels != null && storageBounds != null &&
+            bounds != null && target != null
+        ) {
+            restoreLiquifySnapshot(target, bounds, pixels, storageBounds)
         }
-        liquifyBefore = null
+        liquifySnapshotPixels = null
+        liquifySnapshotStorageBounds = null
         liquifyBounds = null
         liquifyTarget = null
         liquifyChanged = false
         isLiquifying = false
         activePointerId = MotionEvent.INVALID_POINTER_ID
+        liquifyWorkspace.clear()
         invalidate()
     }
 
-    private fun restoreLiquifySnapshot(target: Bitmap, bounds: Rect, snapshot: Bitmap) {
-        val canvas = Canvas(target)
-        canvas.save()
-        canvas.clipRect(bounds)
-        canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-        canvas.drawBitmap(snapshot, bounds.left.toFloat(), bounds.top.toFloat(), null)
-        canvas.restore()
+    private fun restoreLiquifySnapshot(
+        target: Bitmap,
+        bounds: Rect,
+        pixels: IntArray,
+        storageBounds: Rect
+    ) {
+        target.setPixels(
+            pixels,
+            (bounds.top - storageBounds.top) * storageBounds.width() +
+                bounds.left - storageBounds.left,
+            storageBounds.width(),
+            bounds.left,
+            bounds.top,
+            bounds.width(),
+            bounds.height()
+        )
     }
 
     private fun refreshLiquifyBaseline() {
@@ -1145,6 +1260,7 @@ class DrawingView @JvmOverloads constructor(
     private companion object {
         const val THUMBNAIL_SIZE = 256
         const val MAX_STROKE_BLUR_RADIUS_PX = 64f
-        const val MAX_LIQUIFY_STEPS = 64
+        const val MAX_LIQUIFY_STEPS = 8
+        const val MIN_LIQUIFY_MOVE_RATIO = 0.2f
     }
 }

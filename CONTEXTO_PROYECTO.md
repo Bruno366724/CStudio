@@ -460,3 +460,11 @@ La suite de 66 pruebas instrumentadas pasó en el Moto G85 con Android 16. La va
 - Faltan pruebas específicas de exportación fallida y filas MediaStore huérfanas.
 - Faltan pruebas específicas de doble navegación, recorrido completo de Activity recreada y undo/redo con trazos grandes.
 - El nombre original de exportación usa segundos, pero la regla aún puede colisionar si el mismo nombre se exporta varias veces exactamente en el mismo segundo.
+
+**Actualización validada el 01/12/2026:**
+
+- Se optimizó Licuar: muestreo bilineal más rápido para píxeles opacos/transparentes, reutilización de buffers y captura incremental de la región de deshacer; los movimientos pequeños se agrupan y el último se aplica al soltar.
+- El tamaño máximo del control de Licuar se redujo de 180 dp a 72 dp por rendimiento.
+- Se midió en el Moto G85 con Android 16, lienzo 1920 × 1080: el gesto sintético a 72 dp tuvo p95 de 16,51 ms; 180 dp medía aproximadamente 100 ms por movimiento. La medición aislada de la transformación dio p95 cercano a 15 ms con radio de 160 px y 92 ms con radio de 400 px. El usuario todavía percibe lag; no considerar el problema de fluidez resuelto hasta validarlo manualmente en la Samsung.
+- `.\gradlew connectedDebugAndroidTest`: **70/70 pruebas instrumentadas aprobadas** en el Moto G85, incluidas pruebas de rendimiento sintéticas, pincel grande, undo y aplicación del movimiento final corto.
+- Se instaló y abrió la versión debug en el Moto G85 después de las pruebas.

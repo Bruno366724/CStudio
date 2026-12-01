@@ -8,6 +8,35 @@ import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.sin
+import kotlin.math.sqrt
+
+internal class LiquifyWorkspace {
+    var sourcePixels = IntArray(0)
+        private set
+    var destinationPixels = IntArray(0)
+        private set
+
+    fun sourceBuffer(requiredSize: Int): IntArray {
+        if (sourcePixels.size < requiredSize) {
+            val grownSize = sourcePixels.size + sourcePixels.size / 2
+            sourcePixels = IntArray(maxOf(requiredSize, grownSize))
+        }
+        return sourcePixels
+    }
+
+    fun destinationBuffer(requiredSize: Int): IntArray {
+        if (destinationPixels.size < requiredSize) {
+            val grownSize = destinationPixels.size + destinationPixels.size / 2
+            destinationPixels = IntArray(maxOf(requiredSize, grownSize))
+        }
+        return destinationPixels
+    }
+
+    fun clear() {
+        sourcePixels = IntArray(0)
+        destinationPixels = IntArray(0)
+    }
+}
 
 enum class LiquifyMode(val label: String) {
     PUSH("Empujar"),
@@ -49,7 +78,8 @@ internal object LiquifyEngine {
         centerY: Float,
         deltaX: Float,
         deltaY: Float,
-        radius: Float
+        radius: Float,
+        workspace: LiquifyWorkspace = LiquifyWorkspace()
     ): Boolean {
         val bounds = affectedBounds(centerX, centerY, radius, target.width, target.height)
             ?: return false
@@ -73,17 +103,115 @@ internal object LiquifyEngine {
             (bounds.bottom + paddingY).coerceAtMost(target.height)
         )
         val sourceBitmap = if (settings.mode == LiquifyMode.RESTORE) baseline else target
-        val sourcePixels = readPixels(sourceBitmap, sourceBounds)
-        val destinationPixels = readPixels(target, bounds)
+        val sourcePixels = workspace.sourceBuffer(sourceBounds.width() * sourceBounds.height())
+        readPixels(sourceBitmap, sourceBounds, sourcePixels)
+        val destinationTileHeight = minOf(DESTINATION_TILE_ROWS, bounds.height())
+        val destinationPixels =
+            workspace.destinationBuffer(bounds.width() * destinationTileHeight)
+        val radiusSquared = radius * radius
+        val rotationCosine: FloatArray
+        val rotationSine: FloatArray
+        if (
+            settings.mode == LiquifyMode.TWIRL_CLOCKWISE ||
+            settings.mode == LiquifyMode.TWIRL_COUNTERCLOCKWISE
+        ) {
+            val direction = if (settings.mode == LiquifyMode.TWIRL_CLOCKWISE) -1f else 1f
+            val angleScale = direction * strength * dragFactor * (Math.PI / 2.0).toFloat()
+            rotationCosine = FloatArray(ROTATION_TABLE_SIZE)
+            rotationSine = FloatArray(ROTATION_TABLE_SIZE)
+            for (index in 0 until ROTATION_TABLE_SIZE) {
+                val angle = angleScale * index / (ROTATION_TABLE_SIZE - 1)
+                rotationCosine[index] = cos(angle)
+                rotationSine[index] = sin(angle)
+            }
+        } else {
+            rotationCosine = FloatArray(0)
+            rotationSine = FloatArray(0)
+        }
         var changed = false
+        var tileTop = bounds.top
+        while (tileTop < bounds.bottom) {
+            val tileHeight = minOf(destinationTileHeight, bounds.bottom - tileTop)
+            readPixels(
+                target,
+                bounds.left,
+                tileTop,
+                bounds.width(),
+                tileHeight,
+                destinationPixels
+            )
+            val tileChanged = processRows(
+                bounds = bounds,
+                sourceBounds = sourceBounds,
+                sourcePixels = sourcePixels,
+                destinationPixels = destinationPixels,
+                tileTop = tileTop,
+                rowStart = tileTop,
+                rowEnd = tileTop + tileHeight,
+                centerX = centerX,
+                centerY = centerY,
+                deltaX = deltaX,
+                deltaY = deltaY,
+                radius = radius,
+                radiusSquared = radiusSquared,
+                strength = strength,
+                dragFactor = dragFactor,
+                settings = settings,
+                rotationCosine = rotationCosine,
+                rotationSine = rotationSine
+            )
 
-        for (y in bounds.top until bounds.bottom) {
-            for (x in bounds.left until bounds.right) {
+            if (tileChanged) {
+                target.setPixels(
+                    destinationPixels,
+                    0,
+                    bounds.width(),
+                    bounds.left,
+                    tileTop,
+                    bounds.width(),
+                    tileHeight
+                )
+                changed = true
+            }
+            tileTop += tileHeight
+        }
+
+        return changed
+    }
+
+    private fun processRows(
+        bounds: Rect,
+        sourceBounds: Rect,
+        sourcePixels: IntArray,
+        destinationPixels: IntArray,
+        tileTop: Int,
+        rowStart: Int,
+        rowEnd: Int,
+        centerX: Float,
+        centerY: Float,
+        deltaX: Float,
+        deltaY: Float,
+        radius: Float,
+        radiusSquared: Float,
+        strength: Float,
+        dragFactor: Float,
+        settings: LiquifySettings,
+        rotationCosine: FloatArray,
+        rotationSine: FloatArray
+    ): Boolean {
+        var changed = false
+        for (y in rowStart until rowEnd) {
+            val dy = y + 0.5f - centerY
+            val remainingRadiusSquared = radiusSquared - dy * dy
+            if (remainingRadiusSquared < 0f) continue
+            val halfWidth = sqrt(remainingRadiusSquared)
+            val startX = ceil(centerX - halfWidth - 0.5f)
+                .toInt().coerceAtLeast(bounds.left)
+            val endX = (floor(centerX + halfWidth - 0.5f).toInt() + 1)
+                .coerceAtMost(bounds.right)
+            for (x in startX until endX) {
                 val dx = x + 0.5f - centerX
-                val dy = y + 0.5f - centerY
-                val distance = hypot(dx, dy)
-                if (distance > radius) continue
-
+                val distance = sqrt(dx * dx + dy * dy)
                 val falloff = (1f - distance / radius).let { it * it }
                 val effect = strength * falloff
                 var sourceX = x + 0.5f
@@ -95,10 +223,11 @@ internal object LiquifyEngine {
                     }
                     LiquifyMode.TWIRL_CLOCKWISE,
                     LiquifyMode.TWIRL_COUNTERCLOCKWISE -> {
-                        val direction = if (settings.mode == LiquifyMode.TWIRL_CLOCKWISE) -1f else 1f
-                        val angle = direction * strength * dragFactor * falloff * (Math.PI / 2.0).toFloat()
-                        val cosine = cos(angle)
-                        val sine = sin(angle)
+                        val rotationIndex =
+                            (falloff * (ROTATION_TABLE_SIZE - 1)).toInt()
+                                .coerceIn(0, ROTATION_TABLE_SIZE - 1)
+                        val cosine = rotationCosine[rotationIndex]
+                        val sine = rotationSine[rotationIndex]
                         sourceX = centerX + dx * cosine - dy * sine
                         sourceY = centerY + dx * sine + dy * cosine
                     }
@@ -118,7 +247,7 @@ internal object LiquifyEngine {
 
                 val source = sampleBilinear(sourcePixels, sourceBounds, sourceX, sourceY)
                 val destinationIndex =
-                    (y - bounds.top) * bounds.width() + (x - bounds.left)
+                    (y - tileTop) * bounds.width() + (x - bounds.left)
                 val output = if (settings.mode == LiquifyMode.RESTORE) {
                     val amount = (effect * dragFactor.coerceAtLeast(0.12f)).coerceIn(0f, 1f)
                     blend(destinationPixels[destinationIndex], source, amount)
@@ -131,25 +260,30 @@ internal object LiquifyEngine {
                 }
             }
         }
-
-        if (changed) {
-            target.setPixels(
-                destinationPixels,
-                0,
-                bounds.width(),
-                bounds.left,
-                bounds.top,
-                bounds.width(),
-                bounds.height()
-            )
-        }
         return changed
     }
 
-    private fun readPixels(bitmap: Bitmap, bounds: Rect): IntArray {
-        return IntArray(bounds.width() * bounds.height()).also {
-            bitmap.getPixels(it, 0, bounds.width(), bounds.left, bounds.top, bounds.width(), bounds.height())
-        }
+    private fun readPixels(bitmap: Bitmap, bounds: Rect, pixels: IntArray) {
+        readPixels(bitmap, bounds.left, bounds.top, bounds.width(), bounds.height(), pixels)
+    }
+
+    private fun readPixels(
+        bitmap: Bitmap,
+        left: Int,
+        top: Int,
+        width: Int,
+        height: Int,
+        pixels: IntArray
+    ) {
+        bitmap.getPixels(
+            pixels,
+            0,
+            width,
+            left,
+            top,
+            width,
+            height
+        )
     }
 
     private fun sampleBilinear(
@@ -158,57 +292,77 @@ internal object LiquifyEngine {
         x: Float,
         y: Float
     ): Int {
-        val sampleX = (x - 0.5f).coerceIn(bounds.left.toFloat(), bounds.right - 1f)
-        val sampleY = (y - 0.5f).coerceIn(bounds.top.toFloat(), bounds.bottom - 1f)
-        val x0 = floor(sampleX).toInt()
-        val y0 = floor(sampleY).toInt()
+        var sampleX = x - 0.5f
+        if (sampleX < bounds.left) sampleX = bounds.left.toFloat()
+        else if (sampleX > bounds.right - 1f) sampleX = bounds.right - 1f
+        var sampleY = y - 0.5f
+        if (sampleY < bounds.top) sampleY = bounds.top.toFloat()
+        else if (sampleY > bounds.bottom - 1f) sampleY = bounds.bottom - 1f
+        val x0 = sampleX.toInt()
+        val y0 = sampleY.toInt()
         val x1 = (x0 + 1).coerceAtMost(bounds.right - 1)
         val y1 = (y0 + 1).coerceAtMost(bounds.bottom - 1)
         val fx = sampleX - x0
         val fy = sampleY - y0
-        val topLeft = pixelAt(pixels, bounds, x0, y0)
-        val topRight = pixelAt(pixels, bounds, x1, y0)
-        val bottomLeft = pixelAt(pixels, bounds, x0, y1)
-        val bottomRight = pixelAt(pixels, bounds, x1, y1)
-        val topLeftWeight = (1f - fx) * (1f - fy)
-        val topRightWeight = fx * (1f - fy)
-        val bottomLeftWeight = (1f - fx) * fy
-        val bottomRightWeight = fx * fy
-        val topLeftAlpha = Color.alpha(topLeft) / 255f
-        val topRightAlpha = Color.alpha(topRight) / 255f
-        val bottomLeftAlpha = Color.alpha(bottomLeft) / 255f
-        val bottomRightAlpha = Color.alpha(bottomRight) / 255f
-        val alpha =
-            topLeftAlpha * topLeftWeight +
-                topRightAlpha * topRightWeight +
-                bottomLeftAlpha * bottomLeftWeight +
-                bottomRightAlpha * bottomRightWeight
-        if (alpha <= 0f) return Color.TRANSPARENT
-        val red =
-            Color.red(topLeft) * topLeftAlpha * topLeftWeight +
-                Color.red(topRight) * topRightAlpha * topRightWeight +
-                Color.red(bottomLeft) * bottomLeftAlpha * bottomLeftWeight +
-                Color.red(bottomRight) * bottomRightAlpha * bottomRightWeight
-        val green =
-            Color.green(topLeft) * topLeftAlpha * topLeftWeight +
-                Color.green(topRight) * topRightAlpha * topRightWeight +
-                Color.green(bottomLeft) * bottomLeftAlpha * bottomLeftWeight +
-                Color.green(bottomRight) * bottomRightAlpha * bottomRightWeight
-        val blue =
-            Color.blue(topLeft) * topLeftAlpha * topLeftWeight +
-                Color.blue(topRight) * topRightAlpha * topRightWeight +
-                Color.blue(bottomLeft) * bottomLeftAlpha * bottomLeftWeight +
-                Color.blue(bottomRight) * bottomRightAlpha * bottomRightWeight
-        return Color.argb(
-            (alpha * 255f).toInt().coerceIn(0, 255),
-            (red / alpha).toInt().coerceIn(0, 255),
-            (green / alpha).toInt().coerceIn(0, 255),
-            (blue / alpha).toInt().coerceIn(0, 255)
-        )
+        val inverseX = 1f - fx
+        val inverseY = 1f - fy
+        val weight00 = inverseX * inverseY
+        val weight10 = fx * inverseY
+        val weight01 = inverseX * fy
+        val weight11 = fx * fy
+        val topLeft = pixels[(y0 - bounds.top) * bounds.width() + (x0 - bounds.left)]
+        val topRight = pixels[(y0 - bounds.top) * bounds.width() + (x1 - bounds.left)]
+        val bottomLeft = pixels[(y1 - bounds.top) * bounds.width() + (x0 - bounds.left)]
+        val bottomRight = pixels[(y1 - bounds.top) * bounds.width() + (x1 - bounds.left)]
+        val alpha00 = topLeft ushr 24
+        val alpha10 = topRight ushr 24
+        val alpha01 = bottomLeft ushr 24
+        val alpha11 = bottomRight ushr 24
+        if (alpha00 == 255 && alpha10 == 255 && alpha01 == 255 && alpha11 == 255) {
+            val topRed = (topLeft shr 16 and 0xff) +
+                ((topRight shr 16 and 0xff) - (topLeft shr 16 and 0xff)) * fx
+            val bottomRed = (bottomLeft shr 16 and 0xff) +
+                ((bottomRight shr 16 and 0xff) - (bottomLeft shr 16 and 0xff)) * fx
+            val topGreen = (topLeft shr 8 and 0xff) +
+                ((topRight shr 8 and 0xff) - (topLeft shr 8 and 0xff)) * fx
+            val bottomGreen = (bottomLeft shr 8 and 0xff) +
+                ((bottomRight shr 8 and 0xff) - (bottomLeft shr 8 and 0xff)) * fx
+            val topBlue = (topLeft and 0xff) + ((topRight and 0xff) - (topLeft and 0xff)) * fx
+            val bottomBlue =
+                (bottomLeft and 0xff) + ((bottomRight and 0xff) - (bottomLeft and 0xff)) * fx
+            val red = (topRed + (bottomRed - topRed) * fy).toInt().coerceIn(0, 255)
+            val green = (topGreen + (bottomGreen - topGreen) * fy).toInt().coerceIn(0, 255)
+            val blue = (topBlue + (bottomBlue - topBlue) * fy).toInt().coerceIn(0, 255)
+            return (0xff shl 24) or (red shl 16) or (green shl 8) or blue
+        }
+        if (alpha00 == 0 && alpha10 == 0 && alpha01 == 0 && alpha11 == 0) {
+            return Color.TRANSPARENT
+        }
+        val alphaWeight =
+            alpha00 * weight00 + alpha10 * weight10 +
+                alpha01 * weight01 + alpha11 * weight11
+        if (alphaWeight <= 0f) return Color.TRANSPARENT
+        val redWeight =
+            (topLeft shr 16 and 0xff) * alpha00 * weight00 +
+                (topRight shr 16 and 0xff) * alpha10 * weight10 +
+                (bottomLeft shr 16 and 0xff) * alpha01 * weight01 +
+                (bottomRight shr 16 and 0xff) * alpha11 * weight11
+        val greenWeight =
+            (topLeft shr 8 and 0xff) * alpha00 * weight00 +
+                (topRight shr 8 and 0xff) * alpha10 * weight10 +
+                (bottomLeft shr 8 and 0xff) * alpha01 * weight01 +
+                (bottomRight shr 8 and 0xff) * alpha11 * weight11
+        val blueWeight =
+            (topLeft and 0xff) * alpha00 * weight00 +
+                (topRight and 0xff) * alpha10 * weight10 +
+                (bottomLeft and 0xff) * alpha01 * weight01 +
+                (bottomRight and 0xff) * alpha11 * weight11
+        val alpha = alphaWeight.toInt().coerceIn(0, 255)
+        val red = (redWeight / alphaWeight).toInt().coerceIn(0, 255)
+        val green = (greenWeight / alphaWeight).toInt().coerceIn(0, 255)
+        val blue = (blueWeight / alphaWeight).toInt().coerceIn(0, 255)
+        return (alpha shl 24) or (red shl 16) or (green shl 8) or blue
     }
-
-    private fun pixelAt(pixels: IntArray, bounds: Rect, x: Int, y: Int): Int =
-        pixels[(y - bounds.top) * bounds.width() + (x - bounds.left)]
 
     private fun blend(first: Int, second: Int, amount: Float): Int {
         val firstAlpha = Color.alpha(first) / 255f
@@ -228,4 +382,7 @@ internal object LiquifyEngine {
             channel(Color.blue(first), Color.blue(second))
         )
     }
+
+    private const val ROTATION_TABLE_SIZE = 256
+    private const val DESTINATION_TILE_ROWS = 128
 }

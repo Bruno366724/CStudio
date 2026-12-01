@@ -485,7 +485,7 @@ private fun LiquifySettingsPanel(
             Slider(
                 value = settings.sizeDp,
                 onValueChange = { onSettingsChange(settings.copy(sizeDp = it)) },
-                valueRange = 12f..180f
+                valueRange = 12f..72f
             )
             Text("Intensidad: ${(settings.strength * 100).roundToInt()}%")
             Slider(

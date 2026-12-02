@@ -23,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -55,13 +56,15 @@ import com.example.cstudio.brush.Brushes
 import com.example.cstudio.color.SavedPalette
 import com.example.cstudio.drawing.LiquifyMode
 import com.example.cstudio.drawing.LiquifySettings
+import com.example.cstudio.drawing.SelectionTool
 import kotlin.math.roundToInt
 
 private enum class EditorPanel {
     BRUSH,
     COLOR,
     PALETTES,
-    LIQUIFY
+    LIQUIFY,
+    SELECTION
 }
 
 @Composable
@@ -72,8 +75,15 @@ fun EditorToolbar(
     layersPanelOpen: Boolean,
     eyedropperActive: Boolean,
     liquifySettings: LiquifySettings?,
+    selectionTool: SelectionTool? = null,
+    hasSelection: Boolean = false,
+    selectionTolerance: Int = 24,
+    selectionBusy: Boolean = false,
     onSettingsChange: (BrushSettings) -> Unit,
     onLiquifySettingsChange: (LiquifySettings?) -> Unit,
+    onSelectionToolChange: (SelectionTool?) -> Unit = {},
+    onSelectionToleranceChange: (Int) -> Unit = {},
+    onClearSelection: () -> Unit = {},
     onColorChanged: (Int) -> Unit,
     onColorSelectionFinished: (Int) -> Unit,
     onClearRecent: () -> Unit,
@@ -88,7 +98,6 @@ fun EditorToolbar(
     onHome: () -> Unit,
     onEyedropper: () -> Unit,
     onLayers: () -> Unit,
-    onUnavailableTool: () -> Unit
 ) {
     var activePanel by remember { mutableStateOf<EditorPanel?>(null) }
     var moreActionsExpanded by remember { mutableStateOf(false) }
@@ -99,6 +108,7 @@ fun EditorToolbar(
     val isEraser = settings.brush.isEraser
     val deactivateLiquify = {
         if (liquifySettings != null) onLiquifySettingsChange(null)
+        if (selectionTool != null) onSelectionToolChange(null)
     }
 
     BackHandler(enabled = activePanel != null) {
@@ -136,7 +146,7 @@ fun EditorToolbar(
                 EditorImageButton(
                     painter = painterResource(R.drawable.editor_brush),
                     description = "Pinceles",
-                    selected = !isEraser && liquifySettings == null,
+                    selected = !isEraser && liquifySettings == null && selectionTool == null,
                     onClick = {
                         deactivateLiquify()
                         if (isEraser) {
@@ -148,7 +158,7 @@ fun EditorToolbar(
                 EditorImageButton(
                     painter = painterResource(R.drawable.editor_eraser_mode),
                     description = if (isEraser) "Cambiar a pincel" else "Cambiar a borrador",
-                    selected = isEraser,
+                    selected = isEraser && selectionTool == null,
                     onClick = {
                         deactivateLiquify()
                         if (isEraser) {
@@ -161,8 +171,25 @@ fun EditorToolbar(
                 )
                 EditorImageButton(
                     painter = painterResource(R.drawable.editor_selection),
-                    description = "Selección, todavía no disponible",
-                    onClick = onUnavailableTool
+                    description = when {
+                        selectionTool != null -> "Cancelar herramienta de selección"
+                        hasSelection -> "Selección activa"
+                        else -> "Herramientas de selección"
+                    },
+                    selected = selectionTool != null || hasSelection,
+                    onClick = {
+                        if (selectionTool != null) {
+                            onSelectionToolChange(null)
+                            activePanel = null
+                        } else {
+                            deactivateLiquify()
+                            activePanel = if (activePanel == EditorPanel.SELECTION) {
+                                null
+                            } else {
+                                EditorPanel.SELECTION
+                            }
+                        }
+                    }
                 )
                 EditorImageButton(
                     painter = painterResource(R.drawable.editor_liquify),
@@ -349,6 +376,25 @@ fun EditorToolbar(
                         .padding(start = 78.dp, top = 8.dp)
                 )
             }
+            EditorPanel.SELECTION -> MaterialTheme(colorScheme = EditorColors.colorScheme) {
+                SelectionSettingsPanel(
+                    activeTool = selectionTool,
+                    hasSelection = hasSelection,
+                    tolerance = selectionTolerance,
+                    busy = selectionBusy,
+                    onToolSelected = {
+                        deactivateLiquify()
+                        onSelectionToolChange(it)
+                        activePanel = null
+                    },
+                    onToleranceChange = onSelectionToleranceChange,
+                    onClearSelection = onClearSelection,
+                    onDismiss = { activePanel = null },
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = 78.dp, top = 8.dp)
+                )
+            }
             EditorPanel.COLOR, EditorPanel.PALETTES -> ColorPanel(
                 mode = if (activePanel == EditorPanel.COLOR) {
                     ColorPanelMode.PICKER
@@ -499,6 +545,71 @@ private fun LiquifySettingsPanel(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Desactivar Licuar")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectionSettingsPanel(
+    activeTool: SelectionTool?,
+    hasSelection: Boolean,
+    tolerance: Int,
+    busy: Boolean,
+    onToolSelected: (SelectionTool) -> Unit,
+    onToleranceChange: (Int) -> Unit,
+    onClearSelection: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        modifier = modifier.widthIn(max = 300.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, EditorColors.border),
+        colors = androidx.compose.material3.CardDefaults.cardColors(
+            containerColor = EditorColors.background
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 300.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Selección", style = MaterialTheme.typography.titleLarge)
+                Spacer(Modifier.weight(1f))
+                EditorTextButton(onClick = onDismiss) { Text("Cerrar") }
+            }
+            Text("Herramienta")
+            SelectionTool.values().forEach { tool ->
+                FilterChip(
+                    selected = activeTool == tool,
+                    onClick = { onToolSelected(tool) },
+                    label = { Text(tool.label) }
+                )
+            }
+            Text("Tolerancia de varita: $tolerance")
+            Slider(
+                value = tolerance.toFloat(),
+                onValueChange = { onToleranceChange(it.roundToInt()) },
+                valueRange = 0f..128f,
+                steps = 127
+            )
+            when {
+                busy -> Text("Calculando selección…")
+                hasSelection -> Text(
+                    "La selección limita el pincel y el borrador."
+                )
+                else -> Text("Elige una herramienta y marca un área del lienzo.")
+            }
+            if (hasSelection) {
+                EditorTextButton(
+                    onClick = onClearSelection,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Quitar selección")
                 }
             }
         }

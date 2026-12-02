@@ -57,6 +57,114 @@ class LiquifyInstrumentedTest {
     }
 
     @Test
+    fun twirlDirectionsChangePixelsWithoutDragging() {
+        val baseline = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+        val pixels = IntArray(64 * 64) { index ->
+            val x = index % 64
+            val y = index / 64
+            Color.rgb(x * 3, y * 3, (x + y) * 2)
+        }
+        baseline.setPixels(pixels, 0, 64, 0, 0, 64, 64)
+        val clockwise = baseline.copy(Bitmap.Config.ARGB_8888, true)
+        val counterclockwise = baseline.copy(Bitmap.Config.ARGB_8888, true)
+        val workspace = com.example.cstudio.drawing.LiquifyWorkspace()
+
+        try {
+            listOf(
+                LiquifyMode.TWIRL_CLOCKWISE to clockwise,
+                LiquifyMode.TWIRL_COUNTERCLOCKWISE to counterclockwise
+            ).forEach { (mode, target) ->
+                assertTrue(
+                    LiquifyEngine.apply(
+                        target = target,
+                        baseline = baseline,
+                        settings = LiquifySettings(mode = mode, strength = 1f),
+                        centerX = 32f,
+                        centerY = 32f,
+                        deltaX = 0f,
+                        deltaY = 0f,
+                        radius = 24f,
+                        workspace = workspace,
+                        twirlAmount = 0.1f
+                    )
+                )
+            }
+
+            val clockwisePixels = IntArray(64 * 64)
+            val counterclockwisePixels = IntArray(64 * 64)
+            clockwise.getPixels(clockwisePixels, 0, 64, 0, 0, 64, 64)
+            counterclockwise.getPixels(counterclockwisePixels, 0, 64, 0, 0, 64, 64)
+            assertTrue(
+                "Twirl directions produced the same result",
+                !clockwisePixels.contentEquals(counterclockwisePixels)
+            )
+        } finally {
+            counterclockwise.recycle()
+            clockwise.recycle()
+            baseline.recycle()
+        }
+    }
+
+    @Test
+    fun twirlContinuesWhilePointerIsHeldStillAndCanBeUndone() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        lateinit var view: DrawingView
+        var downTime = 0L
+        val originalPixels = IntArray(64 * 64) { index ->
+            val x = index % 64
+            val y = index / 64
+            Color.rgb(x * 3, y * 3, (x + y) * 2)
+        }
+
+        instrumentation.runOnMainSync {
+            view = DrawingView(instrumentation.targetContext)
+            view.layout(0, 0, 64, 64)
+            val layer = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
+                setPixels(originalPixels, 0, 64, 0, 0, 64, 64)
+            }
+            view.replaceLayer(layer, takeOwnership = true)
+            view.liquifySettings = LiquifySettings(
+                mode = LiquifyMode.TWIRL_CLOCKWISE,
+                sizeDp = 48f,
+                strength = 1f
+            )
+            downTime = SystemClock.uptimeMillis()
+            dispatchTouch(view, downTime, downTime, MotionEvent.ACTION_DOWN, 32f, 32f)
+        }
+
+        try {
+            SystemClock.sleep(240)
+            instrumentation.runOnMainSync {
+                val now = SystemClock.uptimeMillis()
+                dispatchTouch(view, downTime, now, MotionEvent.ACTION_UP, 32f, 32f)
+            }
+            val changed = view.snapshotLayer()
+            val changedPixels = IntArray(64 * 64)
+            changed.getPixels(changedPixels, 0, 64, 0, 0, 64, 64)
+            changed.recycle()
+            assertTrue(
+                "Holding still did not rotate the image",
+                !changedPixels.contentEquals(originalPixels)
+            )
+
+            instrumentation.runOnMainSync { view.undo() }
+            val undone = view.snapshotLayer()
+            val undonePixels = IntArray(64 * 64)
+            undone.getPixels(undonePixels, 0, 64, 0, 0, 64, 64)
+            undone.recycle()
+            assertArrayEquals(originalPixels, undonePixels)
+        } finally {
+            instrumentation.runOnMainSync {
+                view.liquifySettings = null
+                view.replaceLayer(
+                    Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888),
+                    takeOwnership = true
+                )
+            }
+        }
+    }
+
+    @Test
     fun restoreModeReturnsPixelsTowardTheLiquifyBaseline() {
         val baseline = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
         baseline.setPixel(32, 32, Color.BLUE)

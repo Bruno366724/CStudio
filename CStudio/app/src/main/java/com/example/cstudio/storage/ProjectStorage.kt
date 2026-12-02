@@ -41,8 +41,8 @@ class ProjectStorage(private val filesDir: File) {
         canvasWidth: Int = CanvasDimensions.DEFAULT_WIDTH,
         canvasHeight: Int = CanvasDimensions.DEFAULT_HEIGHT
     ): StoredProject {
-        if (!CanvasDimensions.isValid(canvasWidth, canvasHeight)) {
-            throw IOException("El tamaño del lienzo debe estar entre 64 y 4096 píxeles por lado.")
+        if (!CanvasDimensions.isValidForCreation(canvasWidth, canvasHeight)) {
+            throw IOException("El tamaño del lienzo debe estar entre 64 y 2048 píxeles por lado.")
         }
         ensureDirectory(projectsDirectory)
         val projectId = UUID.randomUUID().toString()

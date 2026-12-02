@@ -525,7 +525,7 @@ class ExampleInstrumentedTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val testFiles = File(context.cacheDir, "canvas-size-test-${UUID.randomUUID()}")
         val storage = ProjectStorage(testFiles)
-        val dimensions = listOf(1080 to 1920, 3840 to 2160, 4096 to 4096)
+        val dimensions = listOf(1080 to 1920, 2048 to 2048)
         try {
             dimensions.forEachIndexed { index, (width, height) ->
                 val project = storage.createProject("Tamaño $index", width, height)
@@ -546,6 +546,27 @@ class ExampleInstrumentedTest {
                     source.recycle()
                 }
             }
+        } finally {
+            testFiles.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun newProjectsRejectCanvasDimensionsAbove2048() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val testFiles = File(context.cacheDir, "canvas-limit-test-${UUID.randomUUID()}")
+        val storage = ProjectStorage(testFiles)
+        try {
+            val project = storage.createProject("Máximo permitido", 2048, 2048)
+            project.layers.forEach(Bitmap::recycle)
+
+            var rejected = false
+            try {
+                storage.createProject("Demasiado grande", 2049, 2048)
+            } catch (exception: java.io.IOException) {
+                rejected = true
+            }
+            assertTrue("El proyecto superó el límite de creación de 2048 px", rejected)
         } finally {
             testFiles.deleteRecursively()
         }

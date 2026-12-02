@@ -73,6 +73,7 @@ El contenido dibujado vive en un `Bitmap` ARGB_8888 mutable administrado por `Dr
 - Un trazo activo no se modifica directamente en el bitmap de cada evento.
 - Los puntos se guardan en arrays reutilizados y se convierten en curvas cuadráticas al representar la vista.
 - Al soltar el lápiz o el dedo, `finishStroke()` captura el rectángulo afectado, dibuja el trazo en el bitmap una sola vez y crea una entrada de historial.
+- Las selecciones rectangular, libre y de varita generan una máscara temporal de lienzo; el pincel y el borrador recortan vista previa y trazo confirmado a esa máscara. La varita usa la composición visible, compara color contiguo con tolerancia ajustable y calcula el flood fill fuera del hilo UI. La máscara no se guarda en el proyecto; mover/escalar/rotar selección sigue pendiente.
 - El borrador usa `PorterDuff.Mode.DST_OUT`.
 - La opacidad se aplica al pincel; el borrador no debe heredarla sin una decisión explícita de diseño.
 - `onDraw()` dibuja el fondo, el papel blanco, el bitmap confirmado y la vista previa del trazo activo.
@@ -193,7 +194,7 @@ Antes de implementar una función que afecte la arquitectura (capas, zoom, anima
 - [x] Exportar PNG/JPG/WEBP/PDF con MediaStore
 - [x] Capas: crear, ocultar, ordenar, seleccionar, eliminar con confirmación y cambiar opacidad (máximo 20; presupuesto de 256 MB)
 - [x] Pantalla de inicio/galería interna de proyectos
-- [x] Tamaños de lienzo predefinidos y personalizados hasta 4096 × 4096
+- [x] Tamaños de lienzo predefinidos y personalizados hasta 2048 × 2048
 
 ### Bloque 2: muy valiosas (estilo Ibis Paint)
 - [x] Selector HSV con rueda y cuadro, entradas HEX/RGB/HSB, alfa y colores recientes persistentes
@@ -203,7 +204,8 @@ Antes de implementar una función que afecte la arquitectura (capas, zoom, anima
 - [ ] Estabilizador de trazo (suaviza el pulso)
 - [ ] Balde de relleno (con tolerancia; cuidar el rendimiento)
 - [ ] Formas y líneas rectas (línea, círculo, rectángulo)
-- [ ] Selección y transformar (mover, escalar, rotar una parte del dibujo)
+- [x] Selección rectangular, varita mágica contigua y selección libre; restringen pincel/borrador
+- [ ] Transformar selección (mover, escalar y rotar una parte del dibujo)
 - [ ] Modos de fusión de capas y bloqueo de transparencia
 - [ ] Distintos pinceles (lápiz, tinta, acuarela, aerógrafo) y guardar ajustes de pincel
 - [ ] Simetría (espejo vertical)
@@ -223,12 +225,12 @@ Antes de implementar una función que afecte la arquitectura (capas, zoom, anima
 - [ ] Pantalla de bienvenida con una dedicatoria o fecha especial
 - [ ] Ícono y nombre propios de la app
 - [ ] Mensaje escondido que aparezca al cumplir un hito (por ejemplo, al exportar el primer dibujo)
-- [x] Lienzos de tamaños predefinidos y personalizados hasta 4096 × 4096
+- [x] Lienzos nuevos de tamaños predefinidos y personalizados hasta 2048 × 2048
 - [ ] Papel de colores o cuadriculado
 
 ## Decisiones de diseño
 - `LayerStack` mantiene bitmaps ARGB_8888 en orden de abajo hacia arriba; se dibuja únicamente en la capa activa. Cada trazo en curso se guarda como puntos (x, y, ancho) y se previsualiza en su posición de la pila; al soltar se confirma una sola vez. La opacidad de capa se aplica al componer y el borrador (`PorterDuff.Mode.DST_OUT`) solo modifica la capa activa.
-- Tamaño inicial predeterminado del lienzo: 1920 × 1080; cada proyecto admite dimensiones de 64 a 4096 px por lado.
+- Tamaño inicial predeterminado del lienzo: 1920 × 1080; los proyectos nuevos admiten dimensiones de 64 a 2048 px por lado. Proyectos existentes de hasta 4096 px por lado siguen siendo compatibles y no se reducen automáticamente.
 - Entrada del lápiz: `MotionEvent.getPressure()`, `getHistoricalX/Y` (puntos intermedios) y `getToolType()`.
   - `TOOL_TYPE_STYLUS` dibuja.
   - Dos dedos (`TOOL_TYPE_FINGER`) hacen pan y zoom.
@@ -278,6 +280,7 @@ Los archivos de la app están en `CStudio/app/src/main/java/com/example/cstudio/
 - `drawing/DrawingView.kt`: vista Android del lienzo, entrada táctil y coordinación de componentes.
 - `drawing/LayerStack.kt`: capas, orden, selección y límites de memoria.
 - `drawing/Liquify.kt`: modos y muestreo de píxeles para la herramienta Licuar.
+- `drawing/Selection.kt`: herramientas de selección y flood fill contiguo de la varita mágica.
 - `drawing/Viewport.kt`: matriz, zoom, desplazamiento, ajuste, conversión de coordenadas y anclaje al redimensionar.
 - `drawing/StrokeRenderer.kt`: presión, borrador, opacidad y curvas Bézier.
 - `drawing/History.kt`: historial de deshacer/rehacer, limitado por pasos y memoria.
@@ -407,7 +410,7 @@ Hecho e implementado:
 - [x] Deshacer/rehacer
 - [x] Zoom y desplazamiento con dos dedos; botón Ajustar
 - [x] Autoguardado, carga del último proyecto y recuperación con proyecto nuevo ante archivos dañados
-- [x] Lienzos rectangulares y tamaños configurables hasta 4096 × 4096; default 1920 × 1080
+- [x] Lienzos nuevos rectangulares y tamaños configurables hasta 2048 × 2048; default 1920 × 1080
 - [x] Migración de proyectos v1 a v2
 - [x] Inicio/galería con miniaturas, nuevo, abrir, renombrar y borrar
 - [x] Diálogo de nuevo proyecto con presets y tamaño personalizado
@@ -434,6 +437,7 @@ Hecho e implementado:
 - [x] APK release firmado generado e instalado antes de autorizar su reemplazo para instrumentación
 - [x] Licuar con seis modos sobre la capa activa, historial y controles de tamaño/intensidad
 - [x] Suite instrumentada de Licuar y selector aprobada en Moto G85 (66/66, Android 16, 30/11/2026)
+- [x] Selección rectangular, libre y varita mágica con máscara que limita pincel/borrador
 
 Pendiente de validar:
 - [ ] Presión real del S Pen y latencia en la tableta (el celular no tiene lápiz)
@@ -448,7 +452,7 @@ La suite de 66 pruebas instrumentadas pasó en el Moto G85 con Android 16. La va
 
 - El sistema multicapa pasó 16 pruebas en el emulador API 37; falta validación manual en una Samsung con S Pen y pruebas de estrés en el dispositivo objetivo para 20 capas y lienzos grandes.
 - El selector HSV, el campo HEX, las paletas guardadas y el cuentagotas del lienzo están implementados. Sigue pendiente el muestreo desde imágenes o desde otras apps.
-- No hay estabilizador, relleno ni herramientas de formas. Licuar sí permite deformaciones locales de la capa activa; no existe una herramienta de transformación geométrica general.
+- No hay estabilizador, relleno ni herramientas de formas. La selección de área está implementada, pero todavía no permite mover, escalar ni rotar el contenido seleccionado.
 - Licuar conserva en memoria una copia de la capa activa como referencia de Restaurar; su consumo puede ser alto en lienzos grandes.
 - No hay acción configurable para el botón del S Pen ni editor de curva de presión; el rechazo de palma aún no se ha validado en la tableta Samsung.
 - No hay línea de tiempo ni animación.
@@ -468,3 +472,11 @@ La suite de 66 pruebas instrumentadas pasó en el Moto G85 con Android 16. La va
 - Se midió en el Moto G85 con Android 16, lienzo 1920 × 1080: el gesto sintético a 72 dp tuvo p95 de 16,51 ms; 180 dp medía aproximadamente 100 ms por movimiento. La medición aislada de la transformación dio p95 cercano a 15 ms con radio de 160 px y 92 ms con radio de 400 px. El usuario todavía percibe lag; no considerar el problema de fluidez resuelto hasta validarlo manualmente en la Samsung.
 - `.\gradlew connectedDebugAndroidTest`: **70/70 pruebas instrumentadas aprobadas** en el Moto G85, incluidas pruebas de rendimiento sintéticas, pincel grande, undo y aplicación del movimiento final corto.
 - Se instaló y abrió la versión debug en el Moto G85 después de las pruebas.
+
+**Actualización validada el 02/12/2026:**
+
+- Se implementaron selección rectangular, libre y varita mágica. La varita analiza la composición de capas visibles con tolerancia ajustable; su flood fill corre fuera del hilo UI.
+- Una selección activa restringe el pincel y el borrador, conserva su contorno visible y se puede quitar desde el panel. Las selecciones no se guardan en los proyectos; mover, escalar y rotar el contenido seleccionado siguen pendientes.
+- El máximo de lienzos nuevos se redujo a 2048 × 2048 para limitar problemas de rendimiento. Los proyectos existentes de hasta 4096 × 4096 conservan compatibilidad y no se redimensionan.
+- En el Moto G85, las mediciones del algoritmo de flood fill sobre una región sólida de 2048 × 2048 fueron de aproximadamente 200–240 ms. La app lo ejecuta en un worker para no bloquear la UI, aunque crear la composición visible ocurre al iniciar la operación.
+- `.\gradlew assembleDebug connectedDebugAndroidTest`: **81/81 pruebas instrumentadas aprobadas** en el Moto G85 con Android 16.

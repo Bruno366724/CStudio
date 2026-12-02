@@ -24,6 +24,7 @@ import com.example.cstudio.brush.BrushSettings
 import com.example.cstudio.brush.Brushes
 import com.example.cstudio.drawing.LiquifyMode
 import com.example.cstudio.drawing.LiquifySettings
+import com.example.cstudio.drawing.SelectionTool
 import com.example.cstudio.ui.EditorToolbar
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -63,8 +64,7 @@ class EditorToolbarTest {
                     onExport = {},
                     onHome = {},
                     onEyedropper = {},
-                    onLayers = {},
-                    onUnavailableTool = {}
+                    onLayers = {}
                 )
             }
         }
@@ -107,8 +107,7 @@ class EditorToolbarTest {
                     onExport = {},
                     onHome = {},
                     onEyedropper = {},
-                    onLayers = {},
-                    onUnavailableTool = {}
+                    onLayers = {}
                 )
             }
         }
@@ -180,8 +179,7 @@ class EditorToolbarTest {
                     onExport = {},
                     onHome = {},
                     onEyedropper = {},
-                    onLayers = {},
-                    onUnavailableTool = {}
+                    onLayers = {}
                 )
             }
         }
@@ -230,8 +228,7 @@ class EditorToolbarTest {
                     onExport = {},
                     onHome = {},
                     onEyedropper = {},
-                    onLayers = {},
-                    onUnavailableTool = {}
+                    onLayers = {}
                 )
             }
         }
@@ -248,6 +245,55 @@ class EditorToolbarTest {
         composeRule.onNodeWithText("Desactivar Licuar").performClick()
         composeRule.runOnIdle {
             assertNull(liquifySettings.value)
+        }
+    }
+
+    @Test
+    fun selectionPanelOffersToolsAndClearsCurrentSelection() {
+        val selectedTool = mutableStateOf<SelectionTool?>(null)
+        var cleared = false
+        composeRule.setContent {
+            MaterialTheme {
+                EditorToolbar(
+                    settings = BrushSettings(0xFF000000.toInt(), 12f, 1f, Brushes.PENCIL),
+                    recentColors = emptyList(),
+                    palettes = emptyList(),
+                    layersPanelOpen = false,
+                    eyedropperActive = false,
+                    liquifySettings = null,
+                    hasSelection = true,
+                    onSettingsChange = {},
+                    onLiquifySettingsChange = {},
+                    onSelectionToolChange = { selectedTool.value = it },
+                    onClearSelection = { cleared = true },
+                    onColorChanged = {},
+                    onColorSelectionFinished = {},
+                    onClearRecent = {},
+                    onCreatePalette = { false },
+                    onAddColorToPalette = { _, _ -> },
+                    onDeletePalette = {},
+                    onUndo = {},
+                    onRedo = {},
+                    onResetViewport = {},
+                    onClear = {},
+                    onExport = {},
+                    onHome = {},
+                    onEyedropper = {},
+                    onLayers = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("Selección activa").performClick()
+        composeRule.onNodeWithText("Rectangular").assertIsDisplayed()
+        composeRule.onNodeWithText("Varita mágica").assertIsDisplayed()
+        composeRule.onNodeWithText("Libre").assertIsDisplayed()
+        composeRule.onNodeWithText("Quitar selección").performClick()
+        composeRule.runOnIdle { assertTrue(cleared) }
+
+        composeRule.onNodeWithText("Varita mágica").performClick()
+        composeRule.runOnIdle {
+            assertEquals(SelectionTool.MAGIC_WAND, selectedTool.value)
         }
     }
 }

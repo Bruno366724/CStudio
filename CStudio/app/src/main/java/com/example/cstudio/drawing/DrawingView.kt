@@ -6,8 +6,13 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.Rect
+import android.graphics.Region
+import android.graphics.DashPathEffect
+import android.os.Handler
+import android.os.Looper
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
@@ -78,6 +83,12 @@ class DrawingView @JvmOverloads constructor(
     private val paperPaint = Paint().apply { color = Color.WHITE }
     private val backgroundColor = Color.rgb(97, 97, 97)
     private val backgroundPaint = Paint().apply { color = backgroundColor }
+    private val selectionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(255, 188, 31)
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+        pathEffect = DashPathEffect(floatArrayOf(8f, 6f), 0f)
+    }
 
     // Trazo en curso: puntos con su ancho ya suavizado
     private var isDrawing = false
@@ -109,6 +120,67 @@ class DrawingView @JvmOverloads constructor(
     private var liquifyBaseline: Bitmap? = null
     private var liquifyChanged = false
     private val liquifyWorkspace = LiquifyWorkspace()
+    private val liquifyHoldHandler = Handler(Looper.getMainLooper())
+    private var selectionRegion = Region()
+    private val selectionBoundary = Path()
+    private val selectionDraft = Path()
+    private val selectionPoints = ArrayList<Float>()
+    private var isSelecting = false
+    private var selectionStartX = 0f
+    private var selectionStartY = 0f
+    private var selectionCurrentX = 0f
+    private var selectionCurrentY = 0f
+    private var selectionGeneration = 0L
+    private var selectionBusy = false
+    var selectionTool: SelectionTool? = null
+        set(value) {
+            if (field == value) return
+            field = value
+            if (value == null) {
+                if (isSelecting) {
+                    isSelecting = false
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
+                    selectionDraft.reset()
+                    selectionPoints.clear()
+                }
+                if (selectionBusy) cancelPendingSelection()
+                invalidate()
+            }
+        }
+    var selectionTolerance: Int = 24
+        set(value) {
+            field = value.coerceIn(0, MAX_SELECTION_TOLERANCE)
+        }
+    val hasSelection: Boolean
+        get() = !selectionRegion.isEmpty
+
+    var onSelectionChanged: ((Boolean) -> Unit)? = null
+    var onSelectionToolFinished: (() -> Unit)? = null
+    var onSelectionBusyChanged: ((Boolean) -> Unit)? = null
+    var onSelectionFailed: ((String) -> Unit)? = null
+    private val liquifyHoldRunnable = object : Runnable {
+        override fun run() {
+            if (!isLiquifying) return
+            val settings = liquifySettings
+            if (settings != null && isTwirlMode(settings.mode)) {
+                val radius = maxOf(
+                    settings.sizeDp * density / viewport.fitScale / 2f,
+                    1f
+                )
+                applyLiquifySample(
+                    centerX = lastLiquifyX,
+                    centerY = lastLiquifyY,
+                    deltaX = 0f,
+                    deltaY = 0f,
+                    radius = radius,
+                    settings = settings,
+                    twirlAmount = TWIRL_HOLD_AMOUNT
+                )
+                invalidate()
+            }
+            liquifyHoldHandler.postDelayed(this, TWIRL_HOLD_INTERVAL_MS)
+        }
+    }
 
     private var history = History(layerStack.activeLayer.bitmap)
 
@@ -180,6 +252,14 @@ class DrawingView @JvmOverloads constructor(
         }
     }
 
+    override fun onDetachedFromWindow() {
+        if (isLiquifying) cancelLiquifyGesture()
+        if (isSelecting) cancelSelectionGesture()
+        cancelPendingSelection()
+        if (selectionTool != null) finishSelectionTool()
+        super.onDetachedFromWindow()
+    }
+
     override fun onDraw(canvas: Canvas) {
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), backgroundPaint)
         canvas.save()
@@ -195,6 +275,10 @@ class DrawingView @JvmOverloads constructor(
             } else {
                 drawLayer(canvas, layer)
             }
+        }
+        if (hasSelection) canvas.drawPath(selectionBoundary, selectionPaint)
+        if (isSelecting && !selectionDraft.isEmpty) {
+            canvas.drawPath(selectionDraft, selectionPaint)
         }
         canvas.restore()
     }
@@ -228,7 +312,9 @@ class DrawingView @JvmOverloads constructor(
             val groupSave = strokeRenderer.saveLayer(canvas, bounds)
             canvas.drawBitmap(layer.bitmap, 0f, 0f, bitmapPaint)
             strokeRenderer.preparePaint(strokeColor, true)
+            val selectionSave = clipToSelection(canvas)
             strokeRenderer.replayStroke(canvas, pointsX, pointsY, pointsW, pointCount)
+            canvas.restoreToCount(selectionSave)
             canvas.restoreToCount(groupSave)
             canvas.restoreToCount(opacitySave)
         } else if (layerAlpha < 255) {
@@ -241,6 +327,7 @@ class DrawingView @JvmOverloads constructor(
             )
             canvas.drawBitmap(layer.bitmap, 0f, 0f, bitmapPaint)
             strokeRenderer.preparePaint(strokeColor, false, strokeBlurRadiusPx)
+            val selectionSave = clipToSelection(canvas)
             strokeRenderer.drawBrushStroke(
                 canvas,
                 combinedStrokeOpacity(),
@@ -250,10 +337,12 @@ class DrawingView @JvmOverloads constructor(
                 pointCount,
                 bounds
             )
+            canvas.restoreToCount(selectionSave)
             canvas.restoreToCount(groupSave)
         } else {
             canvas.drawBitmap(layer.bitmap, 0f, 0f, bitmapPaint)
             strokeRenderer.preparePaint(strokeColor, false, strokeBlurRadiusPx)
+            val selectionSave = clipToSelection(canvas)
             strokeRenderer.drawBrushStroke(
                 canvas,
                 combinedStrokeOpacity(),
@@ -263,6 +352,7 @@ class DrawingView @JvmOverloads constructor(
                 pointCount,
                 bounds
             )
+            canvas.restoreToCount(selectionSave)
         }
         canvas.restoreToCount(previewClip)
     }
@@ -280,6 +370,7 @@ class DrawingView @JvmOverloads constructor(
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                if (selectionBusy) return true
                 if (eyedropperEnabled) {
                     val sampledColor = sampleColorAtViewPoint(event.x, event.y)
                     if (sampledColor == null) {
@@ -297,6 +388,16 @@ class DrawingView @JvmOverloads constructor(
                 if (!viewport.isInsideCanvas(point[0], point[1])) {
                     isDrawing = false
                     pointCount = 0
+                    return true
+                }
+                selectionTool?.let { tool ->
+                    activePointerId = event.getPointerId(0)
+                    if (tool == SelectionTool.MAGIC_WAND) {
+                        beginMagicWand(point[0], point[1])
+                    } else {
+                        beginSelectionGesture(tool, point[0], point[1])
+                    }
+                    invalidate()
                     return true
                 }
                 if (!layerStack.activeLayer.visible) {
@@ -320,6 +421,18 @@ class DrawingView @JvmOverloads constructor(
             }
 
             MotionEvent.ACTION_MOVE -> {
+                if (selectionBusy) return true
+                if (isSelecting) {
+                    val pointerIndex = event.findPointerIndex(activePointerId)
+                    if (pointerIndex < 0) return true
+                    val point = viewport.mapToCanvas(
+                        event.getX(pointerIndex),
+                        event.getY(pointerIndex)
+                    )
+                    updateSelectionGesture(point[0], point[1])
+                    invalidate()
+                    return true
+                }
                 if (isTransforming && event.pointerCount >= 2) {
                     viewport.updateGesture(event)
                     invalidate()
@@ -375,7 +488,17 @@ class DrawingView @JvmOverloads constructor(
             }
 
             MotionEvent.ACTION_UP -> {
-                if (isLiquifying) {
+                if (selectionBusy) return true
+                if (isSelecting) {
+                    val pointerIndex = event.findPointerIndex(activePointerId)
+                        .takeIf { it >= 0 } ?: 0
+                    val point = viewport.mapToCanvas(
+                        event.getX(pointerIndex),
+                        event.getY(pointerIndex)
+                    )
+                    updateSelectionGesture(point[0], point[1])
+                    finishSelectionGesture()
+                } else if (isLiquifying) {
                     val pointerIndex = event.findPointerIndex(activePointerId)
                         .takeIf { it >= 0 } ?: 0
                     val point = viewport.mapToCanvas(
@@ -410,7 +533,12 @@ class DrawingView @JvmOverloads constructor(
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
+                if (selectionBusy) return true
                 if (event.pointerCount >= 2) {
+                    if (isSelecting) {
+                        if (activeStylus) return true
+                        cancelSelectionGesture()
+                    }
                     if (isStylus) {
                         activeStylus = true
                         if (isLiquifying) finishLiquifyGesture()
@@ -438,6 +566,7 @@ class DrawingView @JvmOverloads constructor(
                         }
                     }
                     if (activeStylus) return true
+                    if (isSelecting) cancelSelectionGesture()
                     if (isLiquifying) finishLiquifyGesture()
                     if (strokeStartedWithFinger) cancelStroke() else finishStroke()
                     isTransforming = true
@@ -446,7 +575,15 @@ class DrawingView @JvmOverloads constructor(
             }
 
             MotionEvent.ACTION_POINTER_UP -> {
-                if (event.getPointerId(actionIndex) == activePointerId && isLiquifying) {
+                if (selectionBusy) return true
+                if (event.getPointerId(actionIndex) == activePointerId && isSelecting) {
+                    val point = viewport.mapToCanvas(
+                        event.getX(actionIndex),
+                        event.getY(actionIndex)
+                    )
+                    updateSelectionGesture(point[0], point[1])
+                    finishSelectionGesture()
+                } else if (event.getPointerId(actionIndex) == activePointerId && isLiquifying) {
                     val point = viewport.mapToCanvas(
                         event.getX(actionIndex),
                         event.getY(actionIndex)
@@ -477,12 +614,185 @@ class DrawingView @JvmOverloads constructor(
 
             // CANCEL suele ser la palma o el sistema: se descarta el trazo.
             MotionEvent.ACTION_CANCEL -> {
+                if (isSelecting) cancelSelectionGesture()
+                if (selectionBusy) {
+                    cancelPendingSelection()
+                    finishSelectionTool()
+                }
                 cancelStroke()
                 activeStylus = false
                 isTransforming = false
             }
         }
         return true
+    }
+
+    fun clearSelection() {
+        cancelPendingSelection()
+        if (isSelecting) cancelSelectionGesture()
+        if (selectionTool != null) finishSelectionTool()
+        val hadSelection = hasSelection
+        selectionRegion = Region()
+        selectionBoundary.reset()
+        invalidate()
+        if (hadSelection) onSelectionChanged?.invoke(false)
+    }
+
+    internal fun isPointSelected(x: Int, y: Int): Boolean =
+        !selectionRegion.isEmpty && selectionRegion.contains(x, y)
+
+    private fun beginSelectionGesture(tool: SelectionTool, x: Float, y: Float) {
+        isSelecting = true
+        selectionStartX = x.coerceIn(0f, currentCanvasWidth.toFloat())
+        selectionStartY = y.coerceIn(0f, currentCanvasHeight.toFloat())
+        selectionCurrentX = selectionStartX
+        selectionCurrentY = selectionStartY
+        selectionDraft.reset()
+        selectionPoints.clear()
+        if (tool == SelectionTool.FREEHAND) {
+            selectionDraft.moveTo(selectionStartX, selectionStartY)
+            selectionPoints.add(selectionStartX)
+            selectionPoints.add(selectionStartY)
+        }
+    }
+
+    private fun updateSelectionGesture(x: Float, y: Float) {
+        val tool = selectionTool ?: return
+        selectionCurrentX = x.coerceIn(0f, currentCanvasWidth.toFloat())
+        selectionCurrentY = y.coerceIn(0f, currentCanvasHeight.toFloat())
+        when (tool) {
+            SelectionTool.RECTANGLE -> {
+                selectionDraft.reset()
+                selectionDraft.addRect(
+                    min(selectionStartX, selectionCurrentX),
+                    min(selectionStartY, selectionCurrentY),
+                    maxOf(selectionStartX, selectionCurrentX),
+                    maxOf(selectionStartY, selectionCurrentY),
+                    Path.Direction.CW
+                )
+            }
+            SelectionTool.FREEHAND -> {
+                val distance = hypot(
+                    selectionCurrentX - selectionPoints[selectionPoints.lastIndex - 1],
+                    selectionCurrentY - selectionPoints.last()
+                )
+                if (distance >= 1f) {
+                    selectionDraft.lineTo(selectionCurrentX, selectionCurrentY)
+                    selectionPoints.add(selectionCurrentX)
+                    selectionPoints.add(selectionCurrentY)
+                }
+            }
+            SelectionTool.MAGIC_WAND -> Unit
+        }
+    }
+
+    private fun finishSelectionGesture() {
+        if (!isSelecting) return
+        isSelecting = false
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+        val region = when (selectionTool) {
+            SelectionTool.RECTANGLE -> SelectionEngine.rectangle(
+                selectionStartX,
+                selectionStartY,
+                selectionCurrentX,
+                selectionCurrentY,
+                currentCanvasWidth,
+                currentCanvasHeight
+            )
+            SelectionTool.FREEHAND -> {
+                selectionDraft.close()
+                SelectionEngine.fromPath(selectionDraft, currentCanvasWidth, currentCanvasHeight)
+            }
+            else -> Region()
+        }
+        selectionDraft.reset()
+        selectionPoints.clear()
+        setSelection(region)
+        finishSelectionTool()
+    }
+
+    private fun cancelSelectionGesture() {
+        isSelecting = false
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+        selectionDraft.reset()
+        selectionPoints.clear()
+        finishSelectionTool()
+        invalidate()
+    }
+
+    private fun finishSelectionTool() {
+        selectionTool = null
+        onSelectionToolFinished?.invoke()
+    }
+
+    private fun setSelection(region: Region) {
+        selectionRegion = region
+        selectionBoundary.reset()
+        if (!region.isEmpty) region.getBoundaryPath(selectionBoundary)
+        invalidate()
+        onSelectionChanged?.invoke(!region.isEmpty)
+    }
+
+    private fun beginMagicWand(x: Float, y: Float) {
+        val source = try {
+            snapshotComposite()
+        } catch (error: OutOfMemoryError) {
+            onMemoryError?.invoke()
+            finishSelectionTool()
+            return
+        } catch (exception: Exception) {
+            onSelectionFailed?.invoke("No se pudo preparar la varita mágica.")
+            finishSelectionTool()
+            return
+        }
+
+        selectionBusy = true
+        onSelectionBusyChanged?.invoke(true)
+        val generation = ++selectionGeneration
+        val seedX = floor(x).toInt()
+        val seedY = floor(y).toInt()
+        val tolerance = selectionTolerance
+        SelectionEngine.submit {
+            var result: Region? = null
+            var outOfMemory = false
+            var failed = false
+            try {
+                result = SelectionEngine.magicWand(source, seedX, seedY, tolerance)
+            } catch (error: OutOfMemoryError) {
+                outOfMemory = true
+            } catch (exception: Exception) {
+                failed = true
+            } finally {
+                if (!source.isRecycled) source.recycle()
+            }
+            liquifyHoldHandler.post {
+                if (generation != selectionGeneration || !selectionBusy) return@post
+                selectionBusy = false
+                activePointerId = MotionEvent.INVALID_POINTER_ID
+                onSelectionBusyChanged?.invoke(false)
+                when {
+                    outOfMemory -> onMemoryError?.invoke()
+                    failed -> onSelectionFailed?.invoke("No se pudo calcular la selección.")
+                    result != null -> setSelection(checkNotNull(result))
+                }
+                finishSelectionTool()
+                invalidate()
+            }
+        }
+    }
+
+    private fun cancelPendingSelection() {
+        selectionGeneration++
+        if (selectionBusy) {
+            selectionBusy = false
+            onSelectionBusyChanged?.invoke(false)
+        }
+    }
+
+    private fun clipToSelection(canvas: Canvas): Int {
+        val save = canvas.save()
+        if (hasSelection) canvas.clipPath(selectionBoundary)
+        return save
     }
 
     /** Borra todo el dibujo. */
@@ -752,6 +1062,8 @@ class DrawingView @JvmOverloads constructor(
         val newStack = LayerStack(width, height, replacements)
         val oldBitmaps = layerStack.layers.map { it.bitmap }
         cancelStroke()
+        clearSelection()
+        if (selectionTool != null) finishSelectionTool()
         history.reset()
         layerStack = newStack
         currentCanvasWidth = width
@@ -792,6 +1104,9 @@ class DrawingView @JvmOverloads constructor(
         lastLiquifyX = x
         lastLiquifyY = y
         liquifyChanged = false
+        if (isTwirlMode(liquifySettings?.mode)) {
+            liquifyHoldHandler.postDelayed(liquifyHoldRunnable, TWIRL_HOLD_INTERVAL_MS)
+        }
     }
 
     private fun moveLiquifyTo(x: Float, y: Float, force: Boolean = false) {
@@ -837,7 +1152,8 @@ class DrawingView @JvmOverloads constructor(
         deltaX: Float,
         deltaY: Float,
         radius: Float,
-        settings: LiquifySettings
+        settings: LiquifySettings,
+        twirlAmount: Float? = null
     ) {
         val target = liquifyTarget ?: return
         val bounds = LiquifyEngine.affectedBounds(
@@ -858,7 +1174,8 @@ class DrawingView @JvmOverloads constructor(
                 deltaX = deltaX,
                 deltaY = deltaY,
                 radius = radius,
-                workspace = liquifyWorkspace
+                workspace = liquifyWorkspace,
+                twirlAmount = twirlAmount
             ) || liquifyChanged
         } catch (error: OutOfMemoryError) {
             cancelLiquifyGesture()
@@ -992,6 +1309,7 @@ class DrawingView @JvmOverloads constructor(
 
     private fun finishLiquifyGesture() {
         if (!isLiquifying) return
+        liquifyHoldHandler.removeCallbacks(liquifyHoldRunnable)
         isLiquifying = false
         activePointerId = MotionEvent.INVALID_POINTER_ID
         val snapshotBounds = liquifyBounds
@@ -1045,6 +1363,7 @@ class DrawingView @JvmOverloads constructor(
     }
 
     private fun cancelLiquifyGesture() {
+        liquifyHoldHandler.removeCallbacks(liquifyHoldRunnable)
         val snapshot = liquifyBounds
         val pixels = liquifySnapshotPixels
         val storageBounds = liquifySnapshotStorageBounds
@@ -1183,18 +1502,29 @@ class DrawingView @JvmOverloads constructor(
                     strokeBrush.isEraser,
                     strokeBlurRadiusPx
                 )
-                if (strokeBrush.isEraser) {
-                    strokeRenderer.replayStroke(layer.canvas, pointsX, pointsY, pointsW, pointCount)
-                } else {
-                    strokeRenderer.drawBrushStroke(
-                        layer.canvas,
-                        combinedStrokeOpacity(),
-                        pointsX,
-                        pointsY,
-                        pointsW,
-                        pointCount,
-                        bounds
-                    )
+                val selectionSave = clipToSelection(layer.canvas)
+                try {
+                    if (strokeBrush.isEraser) {
+                        strokeRenderer.replayStroke(
+                            layer.canvas,
+                            pointsX,
+                            pointsY,
+                            pointsW,
+                            pointCount
+                        )
+                    } else {
+                        strokeRenderer.drawBrushStroke(
+                            layer.canvas,
+                            combinedStrokeOpacity(),
+                            pointsX,
+                            pointsY,
+                            pointsW,
+                            pointCount,
+                            bounds
+                        )
+                    }
+                } finally {
+                    layer.canvas.restoreToCount(selectionSave)
                 }
                 history.commit(bounds, checkNotNull(before), layer.bitmap)
                 before = null
@@ -1251,6 +1581,11 @@ class DrawingView @JvmOverloads constructor(
 
     private fun cancelStroke() {
         cancelLiquifyGesture()
+        if (isSelecting) cancelSelectionGesture()
+        if (selectionBusy) {
+            cancelPendingSelection()
+            finishSelectionTool()
+        }
         isDrawing = false
         pointCount = 0
         activePointerId = MotionEvent.INVALID_POINTER_ID
@@ -1262,5 +1597,12 @@ class DrawingView @JvmOverloads constructor(
         const val MAX_STROKE_BLUR_RADIUS_PX = 64f
         const val MAX_LIQUIFY_STEPS = 8
         const val MIN_LIQUIFY_MOVE_RATIO = 0.2f
+        const val TWIRL_HOLD_INTERVAL_MS = 80L
+        const val TWIRL_HOLD_AMOUNT = 0.035f
+        const val MAX_SELECTION_TOLERANCE = 128
+
+        fun isTwirlMode(mode: LiquifyMode?): Boolean =
+            mode == LiquifyMode.TWIRL_CLOCKWISE ||
+                mode == LiquifyMode.TWIRL_COUNTERCLOCKWISE
     }
 }

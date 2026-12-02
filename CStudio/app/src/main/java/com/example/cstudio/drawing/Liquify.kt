@@ -15,6 +15,8 @@ internal class LiquifyWorkspace {
         private set
     var destinationPixels = IntArray(0)
         private set
+    val rotationCosine = FloatArray(ROTATION_TABLE_SIZE)
+    val rotationSine = FloatArray(ROTATION_TABLE_SIZE)
 
     fun sourceBuffer(requiredSize: Int): IntArray {
         if (sourcePixels.size < requiredSize) {
@@ -32,9 +34,21 @@ internal class LiquifyWorkspace {
         return destinationPixels
     }
 
+    fun prepareRotationTable(angleScale: Float) {
+        for (index in 0 until ROTATION_TABLE_SIZE) {
+            val angle = angleScale * index / (ROTATION_TABLE_SIZE - 1)
+            rotationCosine[index] = cos(angle)
+            rotationSine[index] = sin(angle)
+        }
+    }
+
     fun clear() {
         sourcePixels = IntArray(0)
         destinationPixels = IntArray(0)
+    }
+
+    internal companion object {
+        const val ROTATION_TABLE_SIZE = 256
     }
 }
 
@@ -79,7 +93,8 @@ internal object LiquifyEngine {
         deltaX: Float,
         deltaY: Float,
         radius: Float,
-        workspace: LiquifyWorkspace = LiquifyWorkspace()
+        workspace: LiquifyWorkspace = LiquifyWorkspace(),
+        twirlAmount: Float? = null
     ): Boolean {
         val bounds = affectedBounds(centerX, centerY, radius, target.width, target.height)
             ?: return false
@@ -109,24 +124,16 @@ internal object LiquifyEngine {
         val destinationPixels =
             workspace.destinationBuffer(bounds.width() * destinationTileHeight)
         val radiusSquared = radius * radius
-        val rotationCosine: FloatArray
-        val rotationSine: FloatArray
+        val rotationCosine = workspace.rotationCosine
+        val rotationSine = workspace.rotationSine
         if (
             settings.mode == LiquifyMode.TWIRL_CLOCKWISE ||
             settings.mode == LiquifyMode.TWIRL_COUNTERCLOCKWISE
         ) {
             val direction = if (settings.mode == LiquifyMode.TWIRL_CLOCKWISE) -1f else 1f
-            val angleScale = direction * strength * dragFactor * (Math.PI / 2.0).toFloat()
-            rotationCosine = FloatArray(ROTATION_TABLE_SIZE)
-            rotationSine = FloatArray(ROTATION_TABLE_SIZE)
-            for (index in 0 until ROTATION_TABLE_SIZE) {
-                val angle = angleScale * index / (ROTATION_TABLE_SIZE - 1)
-                rotationCosine[index] = cos(angle)
-                rotationSine[index] = sin(angle)
-            }
-        } else {
-            rotationCosine = FloatArray(0)
-            rotationSine = FloatArray(0)
+            val amount = (twirlAmount ?: dragFactor).coerceIn(0f, 1f)
+            val angleScale = direction * strength * amount * (Math.PI / 2.0).toFloat()
+            workspace.prepareRotationTable(angleScale)
         }
         var changed = false
         var tileTop = bounds.top
@@ -224,8 +231,8 @@ internal object LiquifyEngine {
                     LiquifyMode.TWIRL_CLOCKWISE,
                     LiquifyMode.TWIRL_COUNTERCLOCKWISE -> {
                         val rotationIndex =
-                            (falloff * (ROTATION_TABLE_SIZE - 1)).toInt()
-                                .coerceIn(0, ROTATION_TABLE_SIZE - 1)
+                            (falloff * (LiquifyWorkspace.ROTATION_TABLE_SIZE - 1)).toInt()
+                                .coerceIn(0, LiquifyWorkspace.ROTATION_TABLE_SIZE - 1)
                         val cosine = rotationCosine[rotationIndex]
                         val sine = rotationSine[rotationIndex]
                         sourceX = centerX + dx * cosine - dy * sine
@@ -383,6 +390,5 @@ internal object LiquifyEngine {
         )
     }
 
-    private const val ROTATION_TABLE_SIZE = 256
     private const val DESTINATION_TILE_ROWS = 128
 }

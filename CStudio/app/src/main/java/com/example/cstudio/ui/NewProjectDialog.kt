@@ -38,9 +38,8 @@ fun NewProjectDialog(
             CanvasPreset("Cuadrado 2048 × 2048", 2048, 2048),
             CanvasPreset("Cuadrado 1080 × 1080", 1080, 1080),
             CanvasPreset("Vertical 1080 × 1920", 1080, 1920),
-            CanvasPreset("A4 vertical 2480 × 3508", 2480, 3508),
-            CanvasPreset("4K UHD 3840 × 2160", 3840, 2160),
-            CanvasPreset("Máximo 4096 × 4096", 4096, 4096)
+            CanvasPreset("A4 vertical 1240 × 1754", 1240, 1754),
+            CanvasPreset("Panorámico 2048 × 1152", 2048, 1152)
         )
     }
     var name by rememberSaveable { mutableStateOf("Sin título") }
@@ -140,8 +139,8 @@ fun NewProjectDialog(
                             String.format(Locale.getDefault(), "%.1f MB", estimate)
                         }"
                     )
-                    if (estimate > 32.0) {
-                        Text("Los lienzos muy grandes pueden ir más lento en algunos dispositivos")
+                    if (estimate > 12.0) {
+                        Text("Las capas adicionales pueden afectar el rendimiento del lienzo")
                     }
                 }
             }
@@ -163,7 +162,7 @@ private data class CanvasPreset(val label: String, val width: Int, val height: I
 private fun dimensionError(text: String, value: Int?): String? {
     if (text.isEmpty() || value == null) return "Ingresa una dimensión."
     if (!CanvasDimensions.isValidSide(value)) {
-        return "Debe estar entre 64 y 4096 px."
+        return "Debe estar entre 64 y 2048 px."
     }
     return null
 }

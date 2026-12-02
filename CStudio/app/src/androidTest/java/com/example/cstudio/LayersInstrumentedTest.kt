@@ -389,6 +389,71 @@ class LayersInstrumentedTest {
     }
 
     @Test
+    fun benchmarkLayerCompositionByVisibleLayerCount() {
+        val view = createView()
+        val width = 1024
+        val height = 1024
+        val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(output)
+
+        try {
+            listOf(1, 4, 8).forEach { layerCount ->
+                val colors = List(layerCount) { index ->
+                    Color.rgb(32 + index * 20, 64 + index * 16, 96 + index * 12)
+                }
+                val bitmaps = colors.map { color ->
+                    Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
+                        eraseColor(color)
+                    }
+                }
+                val metadata = bitmaps.indices.map { index ->
+                    ProjectLayerMetadata(
+                        "bench-$index",
+                        "bench_$index.png",
+                        true,
+                        1f
+                    )
+                }
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    view.layout(0, 0, width, height)
+                    view.replaceLayers(bitmaps, metadata, takeOwnership = true)
+                }
+
+                val durations = mutableListOf<Long>()
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    repeat(3) { view.draw(canvas) }
+                    repeat(15) {
+                        val started = SystemClock.elapsedRealtimeNanos()
+                        view.draw(canvas)
+                        durations += SystemClock.elapsedRealtimeNanos() - started
+                    }
+                }
+                val sorted = durations.sorted()
+                val medianMs = sorted[sorted.size / 2] / 1_000_000.0
+                val p95Ms =
+                    sorted[(sorted.size * 95 / 100).coerceAtMost(sorted.lastIndex)] / 1_000_000.0
+                Log.i(
+                    "LayerRenderPerf",
+                    "canvas=${width}x$height visibleLayers=$layerCount " +
+                        "bitmapMemory=${layerCount * width * height * 4L / (1024 * 1024)}MiB " +
+                        "softwareCanvas=true median=${"%.2f".format(medianMs)}ms " +
+                        "p95=${"%.2f".format(p95Ms)}ms"
+                )
+
+                val composed = drawView(view)
+                try {
+                    assertEquals(colors.last(), composed.getPixel(width / 2, height / 2))
+                } finally {
+                    composed.recycle()
+                }
+            }
+        } finally {
+            output.recycle()
+            cleanUp(view)
+        }
+    }
+
+    @Test
     fun measureProjectStorageInitializationWithThirtyProjects() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val root = File(context.cacheDir, "storage-startup-${UUID.randomUUID()}")

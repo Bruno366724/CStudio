@@ -47,6 +47,7 @@ import com.example.cstudio.drawing.LayerInfo
 import com.example.cstudio.drawing.LayerStack
 import com.example.cstudio.drawing.LayerPixelSnapshot
 import com.example.cstudio.drawing.LiquifySettings
+import com.example.cstudio.drawing.SelectionTool
 import com.example.cstudio.storage.AutoSaveDebouncer
 import com.example.cstudio.storage.ExportFormat
 import com.example.cstudio.storage.ExportOptions
@@ -111,6 +112,10 @@ class MainActivity : ComponentActivity() {
     private var activeLayerIndex by mutableStateOf(0)
     private var eyedropperMode by mutableStateOf(false)
     private var liquifySettings by mutableStateOf<LiquifySettings?>(null)
+    private var selectionTool by mutableStateOf<SelectionTool?>(null)
+    private var selectionTolerance by mutableStateOf(24)
+    private var selectionActive by mutableStateOf(false)
+    private var selectionBusy by mutableStateOf(false)
     private var pendingExportOptions: ExportOptions? = null
     private var lastBlockedToastMillis: Long? = null
     private var isBusy = false
@@ -134,6 +139,12 @@ class MainActivity : ComponentActivity() {
         drawingView = DrawingView(this)
         drawingView.onMemoryError = ::showMemoryError
         drawingView.onLiquifyActivationFailed = { liquifySettings = null }
+        drawingView.onSelectionToolFinished = { selectionTool = null }
+        drawingView.onSelectionChanged = { selectionActive = it }
+        drawingView.onSelectionBusyChanged = { selectionBusy = it }
+        drawingView.onSelectionFailed = { message ->
+            Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+        }
         projectStorage = ProjectStorage(filesDir)
         recentColorsRepository = RecentColorsRepository(
             getSharedPreferences(COLOR_PREFERENCES_NAME, MODE_PRIVATE)
@@ -257,6 +268,8 @@ class MainActivity : ComponentActivity() {
                                 update = { view ->
                                     view.brushSettings = brushSettings
                                     view.liquifySettings = liquifySettings
+                                    view.selectionTool = selectionTool
+                                    view.selectionTolerance = selectionTolerance
                                 }
                             )
 
@@ -267,8 +280,15 @@ class MainActivity : ComponentActivity() {
                                 layersPanelOpen = layersPanelVisible,
                                 eyedropperActive = eyedropperMode,
                                 liquifySettings = liquifySettings,
+                                selectionTool = selectionTool,
+                                hasSelection = selectionActive,
+                                selectionTolerance = selectionTolerance,
+                                selectionBusy = selectionBusy,
                                 onSettingsChange = { brushSettings = it },
                                 onLiquifySettingsChange = { liquifySettings = it },
+                                onSelectionToolChange = { selectionTool = it },
+                                onSelectionToleranceChange = { selectionTolerance = it },
+                                onClearSelection = { drawingView.clearSelection() },
                                 onColorChanged = { color ->
                                     brushSettings = brushSettings.copy(color = color)
                                 },
@@ -321,14 +341,7 @@ class MainActivity : ComponentActivity() {
                                         ).show()
                                     }
                                 },
-                                onLayers = { layersPanelVisible = !layersPanelVisible },
-                                onUnavailableTool = {
-                                    Toast.makeText(
-                                        this@MainActivity,
-                                        "Esta herramienta todavía no está disponible.",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
+                                onLayers = { layersPanelVisible = !layersPanelVisible }
                             )
 
                             if (eyedropperMode) {
